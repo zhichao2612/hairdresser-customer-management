@@ -1,5 +1,6 @@
 import { customerCache, type CachedCustomer, type PendingTransaction } from "./db";
 import { supabase } from "./supabase";
+import { appointmentStatuses } from "./types";
 import type { Appointment, AppointmentStatus, Customer, FollowUpHistory, LedgerKind, MemberCharge, MemberRecharge, NewAppointment, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord } from "./types";
 
 const MEDIA_BUCKET = "customer-media";
@@ -412,13 +413,21 @@ export async function loadCustomerAppointments(customerId: string): Promise<Appo
   const client = supabase;
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const userId = userData.user.id;
   const records = await loadAllById<Appointment>((afterId) => {
     let query = client.from("appointments").select("*")
-      .eq("customer_id", customerId)
+      .eq("user_id", userId).eq("customer_id", customerId)
       .order("id").limit(500);
     if (afterId !== null) query = query.gt("id", afterId);
     return query;
   });
+  if (records.some((record) => record.user_id !== userId || record.customer_id !== customerId
+    || typeof record.starts_at !== "string" || !Number.isFinite(Date.parse(record.starts_at))
+    || (record.actual_arrived_at != null && (typeof record.actual_arrived_at !== "string" || !Number.isFinite(Date.parse(record.actual_arrived_at))))
+    || !appointmentStatuses.includes(record.status)
+    || !Array.isArray(record.services) || !record.services.every((service) => typeof service === "string"))) {
+    throw new Error("预约历史包含无法核对的账号、顾客、状态、日期或项目。");
+  }
   return records.sort((a, b) => Date.parse(b.starts_at) - Date.parse(a.starts_at) || a.id.localeCompare(b.id));
 }
 

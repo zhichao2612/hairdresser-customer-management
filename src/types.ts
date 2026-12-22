@@ -105,7 +105,8 @@ export interface ReminderServiceRecord {
   follow_up_completed_at?: string | null;
 }
 
-export type AppointmentStatus = "pending" | "confirmed" | "arrived" | "in_service" | "completed" | "cancelled" | "rescheduled" | "no_show";
+export const appointmentStatuses = ["pending", "confirmed", "arrived", "in_service", "completed", "cancelled", "rescheduled", "no_show"] as const;
+export type AppointmentStatus = typeof appointmentStatuses[number];
 
 export interface Appointment {
   id: string;

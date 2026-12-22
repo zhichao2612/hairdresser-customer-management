@@ -1593,6 +1593,8 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [appointmentLoading, setAppointmentLoading] = useState(true);
   const [appointmentError, setAppointmentError] = useState("");
+  const [appointmentRevision, setAppointmentRevision] = useState(0);
+  const [visibleAppointmentCount, setVisibleAppointmentCount] = useState(8);
   const serviceHistoryRef = useRef<HTMLElement>(null);
   const visitDays = daysSince(customer.last_visit_at);
   const isGuest = customer.customer_type === "non_member";
@@ -1638,13 +1640,14 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
 
   useEffect(() => {
     let active = true;
+    setAppointments([]);
+    setAppointmentError("");
+    setVisibleAppointmentCount(8);
     if (readOnly) {
-      setAppointments([]);
       setAppointmentLoading(false);
       return () => { active = false; };
     }
     setAppointmentLoading(true);
-    setAppointmentError("");
     void loadCustomerAppointments(customer.id).then((items) => {
       if (active) setAppointments(items);
     }).catch((reason: unknown) => {
@@ -1653,7 +1656,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
       if (active) setAppointmentLoading(false);
     });
     return () => { active = false; };
-  }, [customer.id, readOnly]);
+  }, [customer.id, readOnly, appointmentRevision]);
 
   async function saveServiceRecord(input: NewServiceRecord) {
     try {
@@ -1829,10 +1832,10 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
       }} />}
       <CustomerFollowUpHistory customerId={customer.id} readOnly={readOnly} revision={followUpRevision} />
       <section className="member-appointment-history">
-        <div className="section-heading">        <div><h2>预约习惯</h2><p>取消和爽约也会保留在顾客记录里</p></div></div>
-        {appointmentError && <div className="notice error-notice" role="alert">{appointmentError}</div>}
+        <div className="section-heading"><div><h2>预约习惯</h2><p>含取消、爽约及未来预约；到店统计仅包含已记录到店时间</p></div></div>
+        {appointmentError && <div className="notice error-notice" role="alert">读取预约历史失败：{appointmentError}<button onClick={() => setAppointmentRevision((current) => current + 1)}>重试</button></div>}
         {appointmentLoading && <div className="loading-line">正在读取预约记录…</div>}
-        {appointments.length > 0 && <>
+        {!appointmentLoading && !appointmentError && appointments.length > 0 && <>
           <div className="appointment-habit-summary">
             <span>工作日 <b>{appointmentCounts.weekday}</b></span>
             <span>周末 <b>{appointmentCounts.weekend}</b></span>
@@ -1845,19 +1848,21 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
             <br />到店记录：提前 {earlyArrivals} 次 · 迟到 {lateArrivals} 次 · 准时 {Math.max(0, arrivalRecords.length - earlyArrivals - lateArrivals)} 次
           </div>
           <div className="member-appointment-list">
-            {appointments.slice(0, 8).map((appointment) => {
+            {appointments.slice(0, visibleAppointmentCount).map((appointment) => {
               const difference = appointment.actual_arrived_at
                 ? Math.round((Date.parse(appointment.actual_arrived_at) - Date.parse(appointment.starts_at)) / 60000)
                 : null;
               const timing = appointment.actual_arrived_at ? appointmentArrivalTiming(appointment.starts_at, appointment.actual_arrived_at) : null;
               const arrivalText = difference === null ? "" : timing === "early" ? `提前 ${Math.abs(difference)} 分钟` : timing === "late" ? `迟到 ${difference} 分钟` : "准时到店";
               return <div className="member-appointment-row" key={appointment.id}>
-                <span>{new Date(appointment.starts_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
+                <span>{new Date(appointment.starts_at).toLocaleString("zh-CN", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
                 <strong>{appointmentStatusLabels[appointment.status]}</strong>
                 <small>{arrivalText || appointment.services.join("、")}</small>
               </div>;
             })}
           </div>
+          {visibleAppointmentCount < appointments.length && <button className="text-button" onClick={() => setVisibleAppointmentCount((current) => current + 8)}>显示更多（剩余 {appointments.length - visibleAppointmentCount} 条）</button>}
+          {visibleAppointmentCount > 8 && <button className="text-button" onClick={() => setVisibleAppointmentCount(8)}>收起</button>}
         </>}
         {!appointments.length && !appointmentError && !appointmentLoading && <p className="muted appointment-empty-note">{readOnly ? "连接 Supabase 并应用预约迁移后，可开始累计预约习惯。" : "开始使用预约后，这里会逐步记录顾客的工作日/周末、到店时段、取消、爽约和准时情况。"}</p>}
       </section>

@@ -239,17 +239,40 @@ describe("appointment pagination", () => {
   });
 
   it("loads the full customer history in descending time order and reports incomplete reads", async () => {
+    const record = (id: string, starts_at: string) => ({
+      id, user_id: "test-user", customer_id: "customer", starts_at,
+      actual_arrived_at: null, status: "pending", services: ["剪发"]
+    });
     const query = queryFor([
-      { data: [{ id: "a", starts_at: "2025-01-01T00:00:00Z" }], error: null },
-      { data: [{ id: "b", starts_at: "2026-01-01T00:00:00Z" }], error: null },
+      { data: [record("a", "2025-01-01T00:00:00Z")], error: null },
+      { data: [record("b", "2026-01-01T00:00:00Z")], error: null },
       { data: [], error: null }
     ]);
     mocks.from.mockReturnValue(query);
     expect((await loadCustomerAppointments("customer")).map((appointment) => appointment.id)).toEqual(["b", "a"]);
+    expect(query.eq).toHaveBeenCalledWith("user_id", "test-user");
     expect(query.eq).toHaveBeenCalledWith("customer_id", "customer");
-    const failing = queryFor([{ data: [{ id: "a" }], error: null }, { data: null, error: { message: "network failure" } }]);
+    const failing = queryFor([{ data: [record("a", "2025-01-01T00:00:00Z")], error: null }, { data: null, error: { message: "network failure" } }]);
     mocks.from.mockReturnValue(failing);
     await expect(loadCustomerAppointments("customer")).rejects.toThrow("network failure");
+  });
+
+  it("rejects foreign, malformed or misattributed customer appointment history", async () => {
+    const record = {
+      id: "a", user_id: "test-user", customer_id: "customer", starts_at: "2026-01-01T00:00:00Z",
+      actual_arrived_at: null, status: "pending", services: ["剪发"]
+    };
+    const query = queryFor([
+      { data: [{ ...record, user_id: "other" }], error: null }, { data: [], error: null },
+      { data: [{ ...record, customer_id: "other" }], error: null }, { data: [], error: null },
+      { data: [{ ...record, actual_arrived_at: "invalid" }], error: null }, { data: [], error: null },
+      { data: [{ ...record, status: "invalid" }], error: null }, { data: [], error: null },
+      { data: [{ ...record, services: null }], error: null }, { data: [], error: null }
+    ]);
+    mocks.from.mockReturnValue(query);
+    for (let index = 0; index < 5; index++) {
+      await expect(loadCustomerAppointments("customer")).rejects.toThrow("无法核对");
+    }
   });
 });
 

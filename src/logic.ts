@@ -98,6 +98,37 @@ export function summarizeServiceCategories(records: CategoryServiceRecord[], now
   return { ...totals, total };
 }
 
+export function summarizeCustomerServiceCategories(records: CategoryServiceRecord[], now = new Date()) {
+  const totals = summarizeServiceCategories(records, now);
+  const days = {
+    haircut: new Set<number>(),
+    perm: new Set<number>(),
+    color: new Set<number>(),
+    care: new Set<number>(),
+    other: new Set<number>()
+  };
+  for (const record of records) {
+    const date = new Date(record.service_date);
+    if (date.getTime() > now.getTime()) continue;
+    const day = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+    if (record.haircut_amount_cents > 0) days.haircut.add(day);
+    if (record.perm_amount_cents > 0) days.perm.add(day);
+    if (record.color_amount_cents > 0) days.color.add(day);
+    if (record.care_amount_cents > 0) days.care.add(day);
+    if (record.other_amount_cents > 0) days.other.add(day);
+  }
+  return {
+    ...totals,
+    days: {
+      haircut: days.haircut.size,
+      perm: days.perm.size,
+      color: days.color.size,
+      care: days.care.size,
+      other: days.other.size
+    }
+  };
+}
+
 export function parseAmountToCents(value: string): number | null {
   const normalized = value.trim();
   if (!/^(?:\d+)(?:\.\d{1,2})?$/.test(normalized)) return null;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
+import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
 
 describe("customer business calculations", () => {
   it("summarizes recorded charges over local calendar periods without inventing history", () => {
@@ -43,6 +43,29 @@ describe("customer business calculations", () => {
       .toEqual({ haircut: 5000, perm: 15000, color: 10000, care: 0, other: 10000, total: 40000 });
     expect(() => summarizeServiceCategories([{ ...record, haircut_amount_cents: -1 }], now)).toThrow();
     expect(() => summarizeServiceCategories([{ ...record, haircut_amount_cents: Number.MAX_SAFE_INTEGER }], now)).toThrow();
+  });
+
+  it("counts distinct recorded category days without inventing free or future services", () => {
+    const now = new Date(2026, 2, 31, 12);
+    const record = {
+      service_date: new Date(2026, 2, 1, 9).toISOString(),
+      haircut_amount_cents: 5000,
+      perm_amount_cents: 0,
+      color_amount_cents: 10000,
+      care_amount_cents: 0,
+      other_amount_cents: 0
+    };
+    const summary = summarizeCustomerServiceCategories([
+      record,
+      { ...record, service_date: new Date(2026, 2, 1, 20).toISOString(), perm_amount_cents: 100 },
+      { ...record, service_date: new Date(2026, 2, 2, 9).toISOString(), color_amount_cents: 0 },
+      { ...record, service_date: new Date(2026, 3, 1, 9).toISOString(), care_amount_cents: 100 }
+    ], now);
+    expect(summary.days).toEqual({ haircut: 2, perm: 1, color: 1, care: 0, other: 0 });
+    expect(summary.total).toBe(35100);
+    expect(summarizeCustomerServiceCategories([], now).days.haircut).toBe(0);
+    expect(() => summarizeCustomerServiceCategories([{ ...record, service_date: "invalid" }], now)).toThrow();
+    expect(() => summarizeCustomerServiceCategories([{ ...record, haircut_amount_cents: -1 }], now)).toThrow();
   });
 
   it("calculates a discount without floating-point currency", () => {

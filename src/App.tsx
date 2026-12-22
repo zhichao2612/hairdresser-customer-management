@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import type { Session } from "@supabase/supabase-js";
 import type { PendingTransaction } from "./db";
 import { applyLedgerTransaction, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
-import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
+import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { Appointment, AppointmentStatus, Customer, LedgerKind, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
 
@@ -841,19 +841,20 @@ function HomePage({ customers, readOnly, onOpenCustomers, onSelect }: {
   );
 }
 
-function ServiceCategoryGrid({ totals }: { totals: ReturnType<typeof summarizeServiceCategories> }) {
+function ServiceCategoryGrid({ totals, days }: { totals: ReturnType<typeof summarizeServiceCategories>; days?: ReturnType<typeof summarizeCustomerServiceCategories>["days"] }) {
   const categories = [
-    { label: "剪发", amount: totals.haircut },
-    { label: "烫发", amount: totals.perm },
-    { label: "染发", amount: totals.color },
-    { label: "护理", amount: totals.care },
-    { label: "其他", amount: totals.other }
+    { label: "剪发", amount: totals.haircut, days: days?.haircut },
+    { label: "烫发", amount: totals.perm, days: days?.perm },
+    { label: "染发", amount: totals.color, days: days?.color },
+    { label: "护理", amount: totals.care, days: days?.care },
+    { label: "其他", amount: totals.other, days: days?.other }
   ];
   return <div className="service-category-grid">
-    {categories.map(({ label, amount }) => <div key={label}>
+    {categories.map(({ label, amount, days: categoryDays }) => <div key={label}>
       <span>{label}</span>
       <strong>{formatMoney(amount)}</strong>
       {totals.total > 0 && <small>占 {(amount / totals.total * 100).toFixed(1)}%</small>}
+      {categoryDays !== undefined && <small>有金额记录 {categoryDays} 天</small>}
     </div>)}
   </div>;
 }
@@ -1393,7 +1394,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
 
   const categorySummary = useMemo(() => {
     try {
-      return { result: summarizeServiceCategories(serviceRecords), error: "" };
+      return { result: summarizeCustomerServiceCategories(serviceRecords), error: "" };
     } catch (reason) {
       return { result: null, error: reason instanceof Error ? reason.message : "无法统计服务项目金额。" };
     }
@@ -1490,8 +1491,8 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
             {categorySummary.error && <div className="notice error-notice" role="alert">{categorySummary.error}</div>}
             {categorySummary.result && <>
               <div className="service-summary-total"><span>已记录 {serviceRecords.length} 条 · 截至当前的服务金额</span><strong>{formatMoney(categorySummary.result.total)}</strong></div>
-              <ServiceCategoryGrid totals={categorySummary.result} />
-              <p className="settings-note">占比按已录入的服务分项金额计算，包括“其他”；不等同于实收金额。</p>
+              <ServiceCategoryGrid totals={categorySummary.result} days={categorySummary.result.days} />
+              <p className="settings-note">占比按已录入的服务分项金额计算，不等同于实收金额。项目天数只统计填写了大于零金额的日期，同日去重；免费、未填金额和未记录的服务不计入。</p>
             </>}
             {visitSummary.error && <div className="notice error-notice" role="alert">{visitSummary.error}</div>}
             {visitSummary.result && <p className="settings-note">

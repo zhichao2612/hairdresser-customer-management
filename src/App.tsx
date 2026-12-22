@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import type { PendingTransaction } from "./db";
-import { applyLedgerTransaction, createAppointment, createCustomer, createServiceRecord, getPendingLedgerTransaction, loadAppointmentsForDay, loadCustomerAppointments, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
-import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand } from "./logic";
+import { applyLedgerTransaction, createAppointment, createCustomer, createServiceRecord, getPendingLedgerTransaction, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
+import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { Appointment, AppointmentStatus, Customer, LedgerKind, NewAppointment, NewCustomer, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
 
@@ -543,7 +543,7 @@ function App() {
           />
         ) : (
           <>
-            {page === "home" && <HomePage customers={customers} onOpenCustomers={() => navigateTo("customers")} onSelect={openCustomer} />}
+            {page === "home" && <HomePage customers={customers} readOnly={!isSupabaseConfigured || offline} onOpenCustomers={() => navigateTo("customers")} onSelect={openCustomer} />}
             {page === "customers" && (
               <CustomersPage
                 customers={filteredCustomers}
@@ -761,8 +761,9 @@ function AuthScreen() {
   );
 }
 
-function HomePage({ customers, onOpenCustomers, onSelect }: {
+function HomePage({ customers, readOnly, onOpenCustomers, onSelect }: {
   customers: Customer[];
+  readOnly: boolean;
   onOpenCustomers: () => void;
   onSelect: (customer: Customer) => void;
 }) {
@@ -806,6 +807,8 @@ function HomePage({ customers, onOpenCustomers, onSelect }: {
         )) : <EmptyState title="还没有顾客资料" detail="添加顾客后，这里会显示最近到店情况。" />}
       </div>
 
+      <ServiceOverview readOnly={readOnly} />
+
       <div className="section-heading section-gap">
         <div><h2>今日工作</h2><p>回访、邀约和预约会集中显示在这里</p></div>
       </div>
@@ -815,6 +818,63 @@ function HomePage({ customers, onOpenCustomers, onSelect }: {
       </div>
     </section>
   );
+}
+
+function ServiceCategoryGrid({ totals }: { totals: ReturnType<typeof summarizeServiceCategories> }) {
+  const categories = [
+    { label: "剪发", amount: totals.haircut },
+    { label: "烫发", amount: totals.perm },
+    { label: "染发", amount: totals.color },
+    { label: "护理", amount: totals.care },
+    { label: "其他", amount: totals.other }
+  ];
+  return <div className="service-category-grid">
+    {categories.map(({ label, amount }) => <div key={label}>
+      <span>{label}</span>
+      <strong>{formatMoney(amount)}</strong>
+      {totals.total > 0 && <small>占 {(amount / totals.total * 100).toFixed(1)}%</small>}
+    </div>)}
+  </div>;
+}
+
+function ServiceOverview({ readOnly }: { readOnly: boolean }) {
+  const [summary, setSummary] = useState<ReturnType<typeof summarizeServiceCategories> | null>(null);
+  const [loadingSummary, setLoadingSummary] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    setSummary(null);
+    setError("");
+    if (readOnly) {
+      setLoadingSummary(false);
+      return () => { active = false; };
+    }
+    setLoadingSummary(true);
+    void loadReminderServiceRecords().then((records) => {
+      const totals = summarizeServiceCategories(records);
+      if (active) setSummary(totals);
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : "读取服务项目统计失败。");
+    }).finally(() => {
+      if (active) setLoadingSummary(false);
+    });
+    return () => { active = false; };
+  }, [readOnly]);
+
+  return <section className="service-history">
+    <div className="section-heading"><div><h2>服务项目金额占比</h2><p>全部顾客已录入的分项金额</p></div></div>
+    {readOnly && <p className="muted">联网后可查看已记录的服务项目统计。</p>}
+    {!readOnly && loadingSummary && <div className="loading-line">正在读取项目统计…</div>}
+    {error && <div className="notice error-notice" role="alert">{error}</div>}
+    {!readOnly && !loadingSummary && !error && summary && (summary.total > 0
+      ? <div className="service-summary">
+        <div className="service-summary-total"><span>已录入服务金额合计</span><strong>{formatMoney(summary.total)}</strong></div>
+        <ServiceCategoryGrid totals={summary} />
+        <p className="settings-note">占比按已录入的服务分项金额计算，包括“其他”；不等同于实收金额或顾客人数占比。</p>
+      </div>
+      : <EmptyState title="暂无可统计的服务金额" detail="开始填写各服务项目金额后，这里会显示占比；未记录的历史不会补算。" />)}
+  </section>;
 }
 
 function CustomersPage({ customers, search, onSearch, onSelect, readOnly, onAdd }: {
@@ -1181,10 +1241,33 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
   const [serviceLoading, setServiceLoading] = useState(true);
   const [serviceError, setServiceError] = useState("");
   const [showServiceForm, setShowServiceForm] = useState(false);
+  const [chargeSummary, setChargeSummary] = useState<ReturnType<typeof summarizeMemberCharges> | null>(null);
+  const [chargeLoading, setChargeLoading] = useState(true);
+  const [chargeError, setChargeError] = useState("");
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [appointmentLoading, setAppointmentLoading] = useState(true);
   const [appointmentError, setAppointmentError] = useState("");
   const visitDays = daysSince(customer.last_visit_at);
+  useEffect(() => {
+    let active = true;
+    setChargeSummary(null);
+    setChargeError("");
+    if (readOnly) {
+      setChargeLoading(false);
+      return () => { active = false; };
+    }
+    setChargeLoading(true);
+    void loadCustomerCharges(customer.id).then((charges) => {
+      const summary = summarizeMemberCharges(charges);
+      if (active) setChargeSummary(summary);
+    }).catch((reason: unknown) => {
+      if (active) setChargeError(reason instanceof Error ? reason.message : "读取会员扣款统计失败。");
+    }).finally(() => {
+      if (active) setChargeLoading(false);
+    });
+    return () => { active = false; };
+  }, [customer.id, customer.balance_cents, readOnly]);
+
   useEffect(() => {
     let active = true;
     if (readOnly) {
@@ -1236,14 +1319,20 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
     }
   }
 
-  const categoryTotals = serviceRecords.reduce((totals, record) => ({
-    haircut: totals.haircut + record.haircut_amount_cents,
-    perm: totals.perm + record.perm_amount_cents,
-    color: totals.color + record.color_amount_cents,
-    care: totals.care + record.care_amount_cents,
-    other: totals.other + record.other_amount_cents
-  }), { haircut: 0, perm: 0, color: 0, care: 0, other: 0 });
-  const recordedTotal = Object.values(categoryTotals).reduce((total, amount) => total + amount, 0);
+  const categorySummary = useMemo(() => {
+    try {
+      return { result: summarizeServiceCategories(serviceRecords), error: "" };
+    } catch (reason) {
+      return { result: null, error: reason instanceof Error ? reason.message : "无法统计服务项目金额。" };
+    }
+  }, [serviceRecords]);
+  const visitSummary = useMemo(() => {
+    try {
+      return { result: summarizeServiceVisits(serviceRecords), error: "" };
+    } catch (reason) {
+      return { result: null, error: reason instanceof Error ? reason.message : "无法统计到店频率。" };
+    }
+  }, [serviceRecords]);
   const appointmentCounts = appointments.reduce((counts, appointment) => {
     const weekday = new Date(appointment.starts_at).getDay();
     if (weekday === 0 || weekday === 6) counts.weekend += 1;
@@ -1299,6 +1388,23 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
         {customer.notes && <div className="note-block"><span>备注</span><p>{customer.notes}</p></div>}
       </div>
       <section className="service-history">
+        <div className="section-heading"><div><h2>会员卡扣款统计</h2><p>仅统计系统中已记账的会员卡扣款</p></div></div>
+        {readOnly && <p className="muted">联网后可查看已记录的会员卡扣款。</p>}
+        {!readOnly && chargeLoading && <div className="loading-line">正在读取扣款记录…</div>}
+        {chargeError && <div className="notice error-notice" role="alert">{chargeError}</div>}
+        {!readOnly && !chargeLoading && !chargeError && chargeSummary && (
+          chargeSummary.latest ? <div className="service-summary">
+            <div className="service-summary-total"><span>最近一次扣款 · {new Date(chargeSummary.latest.created_at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</span><strong>{formatMoney(chargeSummary.latest.amount_cents)}</strong></div>
+            <div className="service-category-grid">
+              <div><span>本月</span><strong>{formatMoney(chargeSummary.monthCents)}</strong></div>
+              <div><span>近 6 个月</span><strong>{formatMoney(chargeSummary.sixMonthsCents)}</strong></div>
+              <div><span>近 12 个月</span><strong>{formatMoney(chargeSummary.yearCents)}</strong></div>
+            </div>
+            <p className="settings-note">仅包含系统已记录的会员卡扣款，不含充值、现金或微信收款；缺失的历史不会自动补算。</p>
+          </div> : <EmptyState title="暂无会员卡扣款记录" detail="只有确认记账的会员卡扣款会计入；未记录的历史消费无法统计。" />
+        )}
+      </section>
+      <section className="service-history">
         <div className="section-heading">
           <div><h2>服务记录</h2><p>从开始记录之日起逐步累计</p></div>
           <button className="primary-button add-button" disabled={readOnly} onClick={() => setShowServiceForm(true)}>＋ 记录本次</button>
@@ -1308,16 +1414,17 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
         {!readOnly && serviceLoading && <div className="loading-line">正在读取服务记录…</div>}
         {!readOnly && !serviceLoading && serviceRecords.length > 0 && (
           <div className="service-summary">
-            <div className="service-summary-total"><span>已记录 {serviceRecords.length} 次 · 服务金额合计</span><strong>{formatMoney(recordedTotal)}</strong></div>
-            <div className="service-category-grid">
-              {[
-                ["剪发", categoryTotals.haircut],
-                ["烫发", categoryTotals.perm],
-                ["染发", categoryTotals.color],
-                ["护理", categoryTotals.care],
-                ["其他", categoryTotals.other]
-              ].map(([label, amount]) => <div key={label}><span>{label}</span><strong>{formatMoney(Number(amount))}</strong></div>)}
-            </div>
+            {categorySummary.error && <div className="notice error-notice" role="alert">{categorySummary.error}</div>}
+            {categorySummary.result && <>
+              <div className="service-summary-total"><span>已记录 {serviceRecords.length} 条 · 截至当前的服务金额</span><strong>{formatMoney(categorySummary.result.total)}</strong></div>
+              <ServiceCategoryGrid totals={categorySummary.result} />
+              <p className="settings-note">占比按已录入的服务分项金额计算，包括“其他”；不等同于实收金额。</p>
+            </>}
+            {visitSummary.error && <div className="notice error-notice" role="alert">{visitSummary.error}</div>}
+            {visitSummary.result && <p className="settings-note">
+              已记录 {visitSummary.result.visitDays} 个到店日期 · {visitSummary.result.averageIntervalDays === null ? "至少记录两个不同到店日期后可计算频率" : `平均约 ${visitSummary.result.averageIntervalDays} 天到店一次`}
+              。同一天多条服务按一次到店计算，不包含未记录的历史。
+            </p>}
           </div>
         )}
         {!readOnly && !serviceLoading && !serviceRecords.length && !serviceError && (

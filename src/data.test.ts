@@ -4,7 +4,9 @@ import type { PendingTransaction } from "./db";
 const mocks = vi.hoisted(() => ({
   pending: new Map<string, PendingTransaction>(),
   rpc: vi.fn(),
-  from: vi.fn()
+  from: vi.fn(),
+  bulkPut: vi.fn(),
+  cachedCustomers: vi.fn()
 }));
 
 vi.mock("./db", () => ({
@@ -21,7 +23,9 @@ vi.mock("./db", () => ({
     },
     customers: {
       get: async () => undefined,
-      put: async () => undefined
+      put: async () => undefined,
+      bulkPut: mocks.bulkPut,
+      where: () => ({ equals: () => ({ toArray: mocks.cachedCustomers }) })
     }
   }
 }));
@@ -37,7 +41,105 @@ vi.mock("./supabase", () => ({
   }
 }));
 
-import { applyLedgerTransaction, updateAppointmentStatus } from "./data";
+import { applyLedgerTransaction, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus } from "./data";
+
+describe("customer charge loading", () => {
+  beforeEach(() => {
+    mocks.from.mockReset();
+    mocks.bulkPut.mockReset();
+    mocks.cachedCustomers.mockReset().mockResolvedValue([]);
+    vi.stubGlobal("navigator", { onLine: true });
+  });
+
+  it("reads every page even when the server returns fewer rows than requested", async () => {
+    const pages = [
+      [{ id: "a", amount_cents: 500, created_at: "2026-01-01T00:00:00Z" }],
+      [{ id: "b", amount_cents: 600, created_at: "2026-02-01T00:00:00Z" }],
+      []
+    ];
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      gt: vi.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) =>
+        Promise.resolve({ data: pages.shift(), error: null }).then(resolve, reject)
+    };
+    mocks.from.mockReturnValue(query);
+    await expect(loadCustomerCharges("customer")).resolves.toHaveLength(2);
+    expect(query.eq).toHaveBeenCalledWith("kind", "charge");
+    expect(query.eq).toHaveBeenCalledWith("payment_method", "member_balance");
+    expect(query.gt).toHaveBeenCalledWith("id", "a");
+    expect(query.gt).toHaveBeenCalledWith("id", "b");
+  });
+
+  it("reports a server failure rather than returning an incomplete total", async () => {
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) =>
+        Promise.resolve({ data: null, error: { message: "network failure" } }).then(resolve, reject)
+    };
+    mocks.from.mockReturnValue(query);
+    await expect(loadCustomerCharges("customer")).rejects.toThrow("network failure");
+  });
+
+  it("reads every reminder record across pages", async () => {
+    const pages = [[{ id: "a" }], [{ id: "b" }], []];
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      gt: vi.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) =>
+        Promise.resolve({ data: pages.shift(), error: null }).then(resolve, reject)
+    };
+    mocks.from.mockReturnValue(query);
+    await expect(loadReminderServiceRecords()).resolves.toEqual([{ id: "a" }, { id: "b" }]);
+    expect(query.gt).toHaveBeenCalledWith("id", "a");
+    expect(query.gt).toHaveBeenCalledWith("id", "b");
+  });
+
+  it("returns all service records in visit-date order", async () => {
+    const pages = [
+      [{ id: "a", service_date: "2025-01-01" }],
+      [{ id: "b", service_date: "2026-01-01" }],
+      []
+    ];
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      gt: vi.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) =>
+        Promise.resolve({ data: pages.shift(), error: null }).then(resolve, reject)
+    };
+    mocks.from.mockReturnValue(query);
+    await expect(loadServiceRecords("customer")).resolves.toEqual([
+      { id: "b", service_date: "2026-01-01" },
+      { id: "a", service_date: "2025-01-01" }
+    ]);
+  });
+
+  it("does not cache a partial customer list when a later page fails", async () => {
+    const pages = [{ data: [{ id: "a" }], error: null }, { data: null, error: { message: "network failure" } }];
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      gt: vi.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) =>
+        Promise.resolve(pages.shift()).then(resolve, reject)
+    };
+    mocks.from.mockReturnValue(query);
+    await expect(loadCustomers()).rejects.toThrow("network failure");
+    expect(mocks.bulkPut).not.toHaveBeenCalled();
+  });
+});
 
 describe("ledger retry safety", () => {
   beforeEach(() => {

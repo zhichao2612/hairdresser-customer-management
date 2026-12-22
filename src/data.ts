@@ -1,6 +1,26 @@
 import { customerCache, type CachedCustomer, type PendingTransaction } from "./db";
 import { supabase } from "./supabase";
-import type { Appointment, AppointmentStatus, Customer, LedgerKind, NewAppointment, NewCustomer, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord } from "./types";
+import type { Appointment, AppointmentStatus, Customer, LedgerKind, MemberCharge, NewAppointment, NewCustomer, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord } from "./types";
+
+async function loadAllById<T extends { id: string }>(
+  fetchPage: (afterId: string | null) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>
+): Promise<T[]> {
+  const records: T[] = [];
+  let afterId: string | null = null;
+  while (true) {
+    const { data, error } = await fetchPage(afterId);
+    if (error) throw new Error(error.message);
+    if (!data) throw new Error("服务器未返回完整记录。");
+    if (data.length === 0) return records;
+    for (const record of data) {
+      if (typeof record.id !== "string" || (afterId !== null && record.id <= afterId)) {
+        throw new Error("记录分页异常，请稍后重试。");
+      }
+      afterId = record.id;
+      records.push(record);
+    }
+  }
+}
 
 export const demoCustomers: Customer[] = [
   {
@@ -67,17 +87,27 @@ export const demoCustomers: Customer[] = [
 
 export async function loadCustomers(): Promise<{ customers: Customer[]; offline: boolean }> {
   if (!supabase) return { customers: demoCustomers, offline: false };
+  const client = supabase;
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
   const userId = sessionData.session?.user.id;
   if (sessionError || !userId) throw new Error("登录状态已失效，请重新登录。");
   if (navigator.onLine) {
-    const { data, error } = await supabase.from("customers").select("*").order("created_at", { ascending: false });
-    if (!error && data) {
+    try {
+      const data = await loadAllById<Customer>((afterId) => {
+        let query = client.from("customers").select("*").order("id").limit(500);
+        if (afterId !== null) query = query.gt("id", afterId);
+        return query;
+      });
+      data.sort((a, b) => b.created_at.localeCompare(a.created_at));
       await customerCache.customers.bulkPut(data.map((customer) => ({
         ...customer,
         cache_key: `${userId}:${customer.id}`
       })) as CachedCustomer[]);
-      return { customers: data as Customer[], offline: false };
+      return { customers: data, offline: false };
+    } catch (reason) {
+      const cached = await customerCache.customers.where("user_id").equals(userId).toArray();
+      if (cached.length > 0) return { customers: cached, offline: true };
+      throw new Error(`读取顾客资料失败：${reason instanceof Error ? reason.message : "无法连接服务器"}。`);
     }
   }
   const cached = await customerCache.customers.where("user_id").equals(userId).toArray();
@@ -122,15 +152,34 @@ export async function updateCustomer(customerId: string, input: NewCustomer): Pr
 
 export async function loadServiceRecords(customerId: string): Promise<ServiceRecord[]> {
   if (!supabase || !navigator.onLine) throw new Error("需要联网后才能读取服务记录。");
+  const client = supabase;
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
-  const { data, error } = await supabase
-    .from("service_records")
-    .select("*")
-    .eq("customer_id", customerId)
-    .order("service_date", { ascending: false });
-  if (error) throw new Error(error.message);
-  return data as ServiceRecord[];
+  const records = await loadAllById<ServiceRecord>((afterId) => {
+    let query = client.from("service_records").select("*").eq("customer_id", customerId).order("id").limit(500);
+    if (afterId !== null) query = query.gt("id", afterId);
+    return query;
+  });
+  return records.sort((a, b) => b.service_date.localeCompare(a.service_date));
+}
+
+export async function loadCustomerCharges(customerId: string): Promise<MemberCharge[]> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网后才能查看会员扣款统计。");
+  const client = supabase;
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  return loadAllById<MemberCharge>((afterId) => {
+    let query = client
+      .from("ledger_transactions")
+      .select("id, amount_cents, created_at")
+      .eq("customer_id", customerId)
+      .eq("kind", "charge")
+      .eq("payment_method", "member_balance")
+      .order("id")
+      .limit(500);
+    if (afterId !== null) query = query.gt("id", afterId);
+    return query;
+  });
 }
 
 export async function createServiceRecord(customerId: string, input: NewServiceRecord): Promise<ServiceRecord> {
@@ -148,14 +197,17 @@ export async function createServiceRecord(customerId: string, input: NewServiceR
 
 export async function loadReminderServiceRecords(): Promise<ReminderServiceRecord[]> {
   if (!supabase || !navigator.onLine) throw new Error("需要联网后才能计算回访和邀约名单。");
+  const client = supabase;
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
-  const { data, error } = await supabase
-    .from("service_records")
-    .select("customer_id, service_date, haircut_amount_cents, perm_amount_cents, color_amount_cents, care_amount_cents, follow_up_at")
-    .order("service_date", { ascending: false });
-  if (error) throw new Error(error.message);
-  return data as ReminderServiceRecord[];
+  return loadAllById<ReminderServiceRecord>((afterId) => {
+    let query = client.from("service_records")
+      .select("id, customer_id, service_date, haircut_amount_cents, perm_amount_cents, color_amount_cents, care_amount_cents, other_amount_cents, follow_up_at")
+      .order("id")
+      .limit(500);
+    if (afterId !== null) query = query.gt("id", afterId);
+    return query;
+  });
 }
 
 export async function loadAppointmentsForDay(day: string): Promise<Appointment[]> {

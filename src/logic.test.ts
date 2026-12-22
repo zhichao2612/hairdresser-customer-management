@@ -1,7 +1,50 @@
 import { describe, expect, it } from "vitest";
-import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand } from "./logic";
+import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
 
 describe("customer business calculations", () => {
+  it("summarizes recorded charges over local calendar periods without inventing history", () => {
+    const now = new Date(2026, 2, 31, 12);
+    const charge = (id: string, amount: number, date: Date) => ({ id, amount_cents: amount, created_at: date.toISOString() });
+    const summary = summarizeMemberCharges([
+      charge("earlier", 100, new Date(2025, 2, 31, 11)),
+      charge("year", 150, new Date(2025, 2, 31, 12)),
+      charge("before-six", 200, new Date(2025, 8, 30, 11)),
+      charge("six", 1000, new Date(2025, 8, 30, 12)),
+      charge("january", 2000, new Date(2026, 0, 5)),
+      charge("month", 3000, new Date(2026, 2, 1)),
+      charge("latest", 500, now),
+      charge("future", 999, new Date(2026, 3, 1))
+    ], now);
+    expect(summary).toMatchObject({ monthCents: 3500, sixMonthsCents: 6500, yearCents: 6850, latest: { id: "latest" } });
+    expect(summarizeMemberCharges([], now).latest).toBeNull();
+    expect(() => summarizeMemberCharges([{ id: "bad", amount_cents: 100, created_at: "invalid" }], now)).toThrow();
+  });
+
+  it("calculates visit frequency from distinct recorded local days", () => {
+    const day = (year: number, month: number, date: number, hour = 12) => ({ service_date: new Date(year, month - 1, date, hour).toISOString() });
+    const now = new Date(2026, 2, 1, 23);
+    expect(summarizeServiceVisits([day(2026, 1, 1), day(2026, 1, 1, 18), day(2026, 1, 31), day(2026, 2, 20), day(2026, 3, 2)], now))
+      .toEqual({ visitDays: 3, averageIntervalDays: 25 });
+    expect(summarizeServiceVisits([day(2026, 1, 1)], now).averageIntervalDays).toBeNull();
+    expect(() => summarizeServiceVisits([{ service_date: "invalid" }], now)).toThrow();
+  });
+
+  it("summarizes only recorded service-category amounts, including other services", () => {
+    const now = new Date("2026-12-22T00:00:00Z");
+    const record = {
+      service_date: "2026-12-01T00:00:00Z",
+      haircut_amount_cents: 5000,
+      perm_amount_cents: 15000,
+      color_amount_cents: 10000,
+      care_amount_cents: 0,
+      other_amount_cents: 10000
+    };
+    expect(summarizeServiceCategories([record, { ...record, service_date: "2027-01-01T00:00:00Z" }], now))
+      .toEqual({ haircut: 5000, perm: 15000, color: 10000, care: 0, other: 10000, total: 40000 });
+    expect(() => summarizeServiceCategories([{ ...record, haircut_amount_cents: -1 }], now)).toThrow();
+    expect(() => summarizeServiceCategories([{ ...record, haircut_amount_cents: Number.MAX_SAFE_INTEGER }], now)).toThrow();
+  });
+
   it("calculates a discount without floating-point currency", () => {
     expect(calculateDiscountedCents(128000, 60)).toBe(76800);
     expect(formatMoney(76800)).toBe("¥768.00");

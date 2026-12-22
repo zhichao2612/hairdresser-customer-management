@@ -133,6 +133,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .service-category-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 8px; padding-top: 11px; }
 .service-category-grid div { display: grid; gap: 4px; }
 .service-category-grid strong { font-size: 10px; font-weight: 600; }
+.service-category-grid small { color: #788f7b; font-size: 9px; }
 .service-record-stack { display: grid; gap: 9px; }
 .service-record-card { padding: 14px; border: 1px solid #ebede9; border-radius: 16px; background: white; }
 .service-record-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }

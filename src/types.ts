@@ -59,13 +59,21 @@ export interface ServiceRecord {
 
 export type NewServiceRecord = Omit<ServiceRecord, "id" | "user_id" | "customer_id" | "created_at">;
 
+export interface MemberCharge {
+  id: string;
+  amount_cents: number;
+  created_at: string;
+}
+
 export interface ReminderServiceRecord {
+  id: string;
   customer_id: string;
   service_date: string;
   haircut_amount_cents: number;
   perm_amount_cents: number;
   color_amount_cents: number;
   care_amount_cents: number;
+  other_amount_cents: number;
   follow_up_at: string | null;
 }
 

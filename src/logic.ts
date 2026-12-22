@@ -1,4 +1,4 @@
-import type { VoiceCommand, VoicePreview } from "./types";
+import type { MemberCharge, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
 
 const chineseDigits: Record<string, number> = {
   一: 1,
@@ -19,6 +19,83 @@ export function formatMoney(cents: number): string {
     currency: "CNY",
     minimumFractionDigits: 2
   }).format(cents / 100);
+}
+
+function monthsBefore(now: Date, months: number): Date {
+  const result = new Date(now);
+  const day = result.getDate();
+  result.setDate(1);
+  result.setMonth(result.getMonth() - months);
+  const lastDay = new Date(result.getFullYear(), result.getMonth() + 1, 0).getDate();
+  result.setDate(Math.min(day, lastDay));
+  return result;
+}
+
+export function summarizeMemberCharges(charges: MemberCharge[], now = new Date()) {
+  const currentTime = now.getTime();
+  if (!Number.isFinite(currentTime)) throw new Error("统计日期无效。");
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const sixMonthsStart = monthsBefore(now, 6).getTime();
+  const yearStart = monthsBefore(now, 12).getTime();
+  let latest: MemberCharge | null = null;
+  let monthCents = 0;
+  let sixMonthsCents = 0;
+  let yearCents = 0;
+  for (const charge of charges) {
+    const time = Date.parse(charge.created_at);
+    if (!Number.isFinite(time) || !Number.isSafeInteger(charge.amount_cents) || charge.amount_cents <= 0) {
+      throw new Error("扣款记录包含无效金额或日期，无法统计。");
+    }
+    if (time > currentTime) continue;
+    if (!latest || time > Date.parse(latest.created_at)) latest = charge;
+    if (time >= monthStart) monthCents += charge.amount_cents;
+    if (time >= sixMonthsStart) sixMonthsCents += charge.amount_cents;
+    if (time >= yearStart) yearCents += charge.amount_cents;
+    if (![monthCents, sixMonthsCents, yearCents].every(Number.isSafeInteger)) {
+      throw new Error("扣款统计金额超出安全范围。");
+    }
+  }
+  return { latest, monthCents, sixMonthsCents, yearCents };
+}
+
+export function summarizeServiceVisits(records: Pick<ServiceRecord, "service_date">[], now = new Date()) {
+  const currentTime = now.getTime();
+  if (!Number.isFinite(currentTime)) throw new Error("统计日期无效。");
+  const days = new Set<number>();
+  for (const record of records) {
+    const date = new Date(record.service_date);
+    if (!Number.isFinite(date.getTime())) throw new Error("服务记录包含无效日期，无法统计到店频率。");
+    if (date.getTime() > currentTime) continue;
+    days.add(Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000));
+  }
+  const dates = [...days].sort((a, b) => a - b);
+  return {
+    visitDays: dates.length,
+    averageIntervalDays: dates.length > 1 ? Math.round((dates[dates.length - 1] - dates[0]) / (dates.length - 1)) : null
+  };
+}
+
+type CategoryServiceRecord = Pick<ServiceRecord, "service_date" | "haircut_amount_cents" | "perm_amount_cents" | "color_amount_cents" | "care_amount_cents" | "other_amount_cents">;
+
+export function summarizeServiceCategories(records: CategoryServiceRecord[], now = new Date()) {
+  const currentTime = now.getTime();
+  if (!Number.isFinite(currentTime)) throw new Error("统计日期无效。");
+  const totals = { haircut: 0, perm: 0, color: 0, care: 0, other: 0 };
+  for (const record of records) {
+    const time = Date.parse(record.service_date);
+    if (!Number.isFinite(time)) throw new Error("服务记录包含无效日期，无法统计项目金额。");
+    const amounts = [record.haircut_amount_cents, record.perm_amount_cents, record.color_amount_cents, record.care_amount_cents, record.other_amount_cents];
+    if (!amounts.every((amount) => Number.isSafeInteger(amount) && amount >= 0)) throw new Error("服务记录包含无效金额，无法统计项目金额。");
+    if (time > currentTime) continue;
+    totals.haircut += amounts[0];
+    totals.perm += amounts[1];
+    totals.color += amounts[2];
+    totals.care += amounts[3];
+    totals.other += amounts[4];
+  }
+  const total = Object.values(totals).reduce((sum, amount) => sum + amount, 0);
+  if (!Number.isSafeInteger(total)) throw new Error("服务项目金额超出安全范围。");
+  return { ...totals, total };
 }
 
 export function parseAmountToCents(value: string): number | null {

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import type { PendingTransaction } from "./db";
-import { applyLedgerTransaction, createAppointment, createCustomer, createServiceRecord, getPendingLedgerTransaction, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
+import { applyLedgerTransaction, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getPendingLedgerTransaction, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
 import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
-import type { Appointment, AppointmentStatus, Customer, LedgerKind, NewAppointment, NewCustomer, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
+import type { Appointment, AppointmentStatus, Customer, LedgerKind, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
 
 type Page = "home" | "customers" | "voice" | "appointments" | "invites" | "settings";
 
@@ -104,6 +104,7 @@ function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
   const [search, setSearch] = useState("");
+  const [customerType, setCustomerType] = useState<"member" | "non_member">("member");
   const [selected, setSelected] = useState<Customer | null>(null);
   const [showNewCustomer, setShowNewCustomer] = useState(false);
   const [showEditCustomer, setShowEditCustomer] = useState(false);
@@ -232,6 +233,7 @@ function App() {
 
   function openCustomer(customer: Customer) {
     if (!selected) scrollPositions.current[page] = window.scrollY;
+    setCustomerType(customer.customer_type === "non_member" ? "non_member" : "member");
     setSelected(customer);
   }
 
@@ -326,7 +328,7 @@ function App() {
   }
 
   function continueWithVoiceCharge(preview: VoicePreview) {
-    const matches = customers.filter((customer) =>
+    const matches = customers.filter((customer) => customer.customer_type !== "non_member" &&
       [customer.full_name, customer.wechat_name, customer.wechat_note]
         .some((value) => value?.trim() === preview.customerName)
     );
@@ -547,6 +549,9 @@ function App() {
             {page === "customers" && (
               <CustomersPage
                 customers={filteredCustomers}
+                allCustomers={customers}
+                customerType={customerType}
+                onCustomerType={setCustomerType}
                 search={search}
                 onSearch={setSearch}
                 onSelect={openCustomer}
@@ -567,6 +572,10 @@ function App() {
             {page === "appointments" && (
               <AppointmentsPage
                 customers={customers}
+                onGuestCreated={(customer, cacheWarning) => {
+                  setCustomers((current) => [customer, ...current.filter((item) => item.id !== customer.id)]);
+                  if (cacheWarning) setError(cacheWarning);
+                }}
                 readOnly={!isSupabaseConfigured || offline}
                 initialCustomerId={appointmentPrefillId}
                 openComposer={openAppointmentOnNavigation}
@@ -767,7 +776,7 @@ function HomePage({ customers, readOnly, onOpenCustomers, onSelect }: {
   onOpenCustomers: () => void;
   onSelect: (customer: Customer) => void;
 }) {
-  const lowBalance = customers.filter((customer) => customer.balance_cents < 5000).length;
+  const lowBalance = customers.filter((customer) => customer.customer_type !== "non_member" && customer.balance_cents < 5000).length;
   const recent = [...customers]
     .filter((customer) => customer.last_visit_at)
     .sort((a, b) => Date.parse(b.last_visit_at!) - Date.parse(a.last_visit_at!))
@@ -802,7 +811,7 @@ function HomePage({ customers, readOnly, onOpenCustomers, onSelect }: {
           <button className="recent-customer" key={customer.id} onClick={() => onSelect(customer)}>
             <Initial name={customer.full_name} />
             <span className="recent-main"><strong>{customer.full_name}</strong><small>{customer.wechat_name || "未填写微信名称"} · {daysSince(customer.last_visit_at)} 天前</small></span>
-            <span className="recent-trailing">{customer.discount_percent !== null ? `${customer.discount_percent / 10}折` : "原价"}<b>›</b></span>
+            <span className="recent-trailing">{customer.customer_type === "non_member" ? "非会员" : customer.discount_percent !== null ? `${customer.discount_percent / 10}折` : "原价"}<b>›</b></span>
           </button>
         )) : <EmptyState title="还没有顾客资料" detail="添加顾客后，这里会显示最近到店情况。" />}
       </div>
@@ -877,34 +886,57 @@ function ServiceOverview({ readOnly }: { readOnly: boolean }) {
   </section>;
 }
 
-function CustomersPage({ customers, search, onSearch, onSelect, readOnly, onAdd }: {
+function CustomersPage({ customers, allCustomers, customerType, onCustomerType, search, onSearch, onSelect, readOnly, onAdd }: {
   customers: Customer[];
+  allCustomers: Customer[];
+  customerType: "member" | "non_member";
+  onCustomerType: (type: "member" | "non_member") => void;
   search: string;
   onSearch: (value: string) => void;
   onSelect: (customer: Customer) => void;
   readOnly: boolean;
   onAdd: () => void;
 }) {
+  const [discountFilter, setDiscountFilter] = useState("all");
+  const isType = (customer: Customer) => customerType === "non_member" ? customer.customer_type === "non_member" : customer.customer_type !== "non_member";
+  const discountOptions = [...new Set(allCustomers.filter(isType).map((customer) => customer.discount_percent))]
+    .sort((a, b) => (a ?? 101) - (b ?? 101));
+  const visibleCustomers = customers.filter((customer) => isType(customer) &&
+    (customerType === "non_member" || discountFilter === "all" || (discountFilter === "none"
+      ? customer.discount_percent === null
+      : customer.discount_percent === Number(discountFilter)))
+  );
   return (
     <section className="page-section">
       <div className="page-title-row"><div><p className="eyebrow">CUSTOMER BOOK</p><h1>顾客</h1><p className="muted">维护关系，从了解每一位顾客开始。</p></div>
-        {isSupabaseConfigured && <button className="primary-button add-button" onClick={onAdd} disabled={readOnly}>＋ 新增</button>}
+        {isSupabaseConfigured && customerType === "member" && <button className="primary-button add-button" onClick={onAdd} disabled={readOnly}>＋ 新增会员</button>}
+      </div>
+      <div className="customer-type-tabs" aria-label="顾客类型">
+        <button type="button" aria-pressed={customerType === "member"} onClick={() => { onCustomerType("member"); setDiscountFilter("all"); }}>会员 {allCustomers.filter((customer) => customer.customer_type !== "non_member").length}</button>
+        <button type="button" aria-pressed={customerType === "non_member"} onClick={() => { onCustomerType("non_member"); setDiscountFilter("all"); }}>非会员 {allCustomers.filter((customer) => customer.customer_type === "non_member").length}</button>
       </div>
       <label className="search-box"><span aria-hidden="true">⌕</span><input value={search} onChange={(event) => onSearch(event.target.value)} placeholder="搜索姓名、微信名或备注" /></label>
       <div className="filter-row">
-        <span className="filter-chip selected-chip">全部 <b>{customers.length}</b></span>
-        <span className="filter-chip">按折扣查看　⌄</span>
+        <span className="filter-chip selected-chip">符合条件 <b>{visibleCustomers.length}</b></span>
+        {customerType === "member" && <label className="filter-chip">折扣
+          <select aria-label="按会员折扣筛选" value={discountFilter} onChange={(event) => setDiscountFilter(event.target.value)}>
+            <option value="all">全部折扣</option>
+            {discountOptions.map((discount) => <option key={discount === null ? "none" : discount} value={discount === null ? "none" : String(discount)}>
+              {discount === null ? "未设置折扣" : `${discount / 10} 折`}
+            </option>)}
+          </select>
+        </label>}
       </div>
       <div className="customer-stack customer-list">
-        {customers.map((customer) => (
+        {visibleCustomers.map((customer) => (
           <button className="customer-row" key={customer.id} onClick={() => onSelect(customer)}>
             <Initial name={customer.full_name} />
             <span className="customer-main"><strong>{customer.full_name}</strong><small>{customer.wechat_name || customer.wechat_note || "暂无微信备注"}</small></span>
-            <span className="customer-meta"><strong>{customer.discount_percent !== null ? `${customer.discount_percent / 10}折` : "原价"}</strong><small>余额 {formatMoney(customer.balance_cents)}</small></span>
+            <span className="customer-meta">{customerType === "member" ? <><strong>{customer.discount_percent !== null ? `${customer.discount_percent / 10}折` : "原价"}</strong><small>余额 {formatMoney(customer.balance_cents)}</small></> : <strong>非会员</strong>}</span>
             <span className="chevron">›</span>
           </button>
         ))}
-        {!customers.length && <EmptyState title="没有找到顾客" detail={search ? "试试微信昵称或备注关键词。" : "顾客资料会显示在这里。"} />}
+        {!visibleCustomers.length && <EmptyState title="没有找到顾客" detail={search || discountFilter !== "all" ? "试试其他姓名、微信昵称或折扣条件。" : customerType === "non_member" ? "预约时输入姓名并新建非会员后，档案会显示在这里。" : "会员资料会显示在这里。"} />}
       </div>
     </section>
   );
@@ -986,10 +1018,11 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
     return due;
   }, [commandDays, customers, latestCategoryVisit, records, reminderRules]);
 
-  const discountOptions = [...new Set(customers.map((customer) => customer.discount_percent))]
+  const discountOptions = [...new Set(customers.filter((customer) => customer.customer_type !== "non_member").map((customer) => customer.discount_percent))]
     .sort((a, b) => (a ?? 101) - (b ?? 101));
   const filteredDueCustomers = dueCustomers.filter(({ customer }) => {
     if (discountFilter === "all") return true;
+    if (customer.customer_type === "non_member") return false;
     if (discountFilter === "none") return customer.discount_percent === null;
     return customer.discount_percent === Number(discountFilter);
   });
@@ -1016,7 +1049,7 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
             <button className="customer-row" key={customer.id} onClick={() => onSelect(customer)}>
               <Initial name={customer.full_name} />
               <span className="customer-main"><strong>{customer.full_name}</strong><small>{reasons.join(" · ")}</small></span>
-              <span className="customer-meta"><strong>{customer.discount_percent === null ? "原价" : `${customer.discount_percent / 10}折`}</strong><small>{customer.last_visit_at ? `${daysSince(customer.last_visit_at)} 天前到店` : "暂无到店记录"}</small></span>
+              <span className="customer-meta"><strong>{customer.customer_type === "non_member" ? "非会员" : customer.discount_percent === null ? "原价" : `${customer.discount_percent / 10}折`}</strong><small>{customer.last_visit_at ? `${daysSince(customer.last_visit_at)} 天前到店` : "暂无到店记录"}</small></span>
               <span className="chevron">›</span>
             </button>
           ))}
@@ -1027,12 +1060,13 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
   );
 }
 
-function AppointmentsPage({ customers, readOnly, initialCustomerId, openComposer, onComposerClosed }: {
+function AppointmentsPage({ customers, readOnly, initialCustomerId, openComposer, onComposerClosed, onGuestCreated }: {
   customers: Customer[];
   readOnly: boolean;
   initialCustomerId: string | null;
   openComposer: boolean;
   onComposerClosed: () => void;
+  onGuestCreated: (customer: Customer, cacheWarning: string | null) => void;
 }) {
   const [day, setDay] = useState(localDateInput());
   const [appointments, setAppointments] = useState<Appointment[]>([]);
@@ -1064,11 +1098,18 @@ function AppointmentsPage({ customers, readOnly, initialCustomerId, openComposer
     return () => { active = false; };
   }, [day, readOnly]);
 
-  async function saveAppointment(input: NewAppointment) {
-    const appointment = await createAppointment(input);
+  async function saveAppointment(input: NewGuestAppointment, customerId: string | null, requestId: string) {
+    let appointment: Appointment;
+    if (customerId) {
+      appointment = await createAppointment({ ...input, customer_id: customerId });
+    } else {
+      const result = await createGuestAppointment(input, requestId);
+      appointment = result.appointment;
+      onGuestCreated(result.customer, result.cacheWarning);
+    }
     const appointmentDay = localDateInput(new Date(appointment.starts_at));
     if (appointmentDay === day) {
-      setAppointments((current) => [...current, appointment].sort((a, b) => a.starts_at.localeCompare(b.starts_at)));
+      setAppointments((current) => [...current.filter((item) => item.id !== appointment.id), appointment].sort((a, b) => a.starts_at.localeCompare(b.starts_at)));
     } else {
       setDay(appointmentDay);
     }
@@ -1094,11 +1135,11 @@ function AppointmentsPage({ customers, readOnly, initialCustomerId, openComposer
     <section className="page-section">
       <p className="eyebrow">APPOINTMENT BOOK</p>
       <div className="page-title-row"><div><h1>预约日程</h1><p className="muted">每天 10:00–21:00 · 同一时段可预约多位顾客</p></div>
-        <button className="primary-button add-button" disabled={readOnly || !customers.length || loadingAppointments} onClick={() => setShowForm(true)}>＋ 预约</button>
+        <button className="primary-button add-button" disabled={readOnly || loadingAppointments} onClick={() => setShowForm(true)}>＋ 预约</button>
       </div>
       <label className="appointment-date-filter">查看日期<input type="date" value={day} onChange={(event) => setDay(event.target.value)} /></label>
       {readOnly && <div className="notice neutral-notice">连接 Supabase 并应用预约迁移后，可以保存和查看预约记录。</div>}
-      {!readOnly && !customers.length && <div className="notice neutral-notice">请先添加顾客资料，再为会员预约。</div>}
+      {!readOnly && !customers.length && <div className="notice neutral-notice">还没有顾客，可在预约时输入姓名创建非会员档案。</div>}
       {error && <div className="notice error-notice" role="alert">{error}<button onClick={() => setError("")}>知道了</button></div>}
       {!readOnly && loadingAppointments && <div className="loading-line">正在读取当天预约…</div>}
       {!readOnly && !loadingAppointments && !error && (
@@ -1161,9 +1202,14 @@ function AppointmentForm({ customers, initialCustomerId, initialDay, onClose, on
   initialCustomerId: string | null;
   initialDay: string;
   onClose: () => void;
-  onSave: (input: NewAppointment) => Promise<void>;
+  onSave: (input: NewGuestAppointment, customerId: string | null, requestId: string) => Promise<void>;
 }) {
-  const [customerId, setCustomerId] = useState(initialCustomerId ?? customers[0]?.id ?? "");
+  const initialCustomer = customers.find((customer) => customer.id === initialCustomerId);
+  const [customerId, setCustomerId] = useState(initialCustomer?.id ?? "");
+  const [customerSearch, setCustomerSearch] = useState(initialCustomer?.full_name ?? "");
+  const [newGuest, setNewGuest] = useState(false);
+  const [requestId] = useState(() => crypto.randomUUID());
+  const [retryOnly, setRetryOnly] = useState(false);
   const [date, setDate] = useState(initialDay);
   const [startTime, setStartTime] = useState("10:00");
   const [duration, setDuration] = useState(60);
@@ -1182,8 +1228,9 @@ function AppointmentForm({ customers, initialCustomerId, initialDay, onClose, on
       return;
     }
     const customer = customers.find((item) => item.id === customerId);
-    if (!customer) {
-      setError("请选择有效的顾客。");
+    const name = customer ? customer.full_name : newGuest ? customerSearch.trim() : "";
+    if (!name || name.length > 80) {
+      setError("请选择顾客，或输入 1–80 个字并选择新建非会员。");
       return;
     }
     const startsAt = new Date(`${date}T${startTime}:00`);
@@ -1192,26 +1239,37 @@ function AppointmentForm({ customers, initialCustomerId, initialDay, onClose, on
     setError("");
     try {
       await onSave({
-        customer_id: customer.id,
-        customer_name: customer.full_name,
+        customer_name: name,
         starts_at: startsAt.toISOString(),
         ends_at: endsAt.toISOString(),
         services: servicesText.split(/[，,、]/).map((service) => service.trim()).filter(Boolean),
         special_request: specialRequest.trim() || null,
         note: note.trim() || null
-      });
+      }, customer?.id ?? null, requestId);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "保存预约失败。");
+      if (!customer) setRetryOnly(true);
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Modal title="新增预约" onClose={onClose}>
+    <Modal title="新增预约" onClose={() => { if (!busy) onClose(); }}>
       <form className="stack-form" onSubmit={(event) => void submit(event)}>
         {error && <div className="notice error-notice" role="alert">{error}</div>}
-        <label>会员<select required value={customerId} onChange={(event) => setCustomerId(event.target.value)}>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.full_name}</option>)}</select></label>
+        {retryOnly && <div className="notice warning-notice">本次结果尚未确认，请保持内容不变重试；关闭前请先核对日程和非会员档案，避免重复。</div>}
+        <fieldset disabled={busy || retryOnly} className="appointment-fields">
+        <label>搜索会员或非会员<input value={customerSearch} maxLength={80} onChange={(event) => { setCustomerSearch(event.target.value); setCustomerId(""); setNewGuest(false); }} placeholder="输入姓名、微信名或手机号" /></label>
+        {!customerId && !newGuest && customerSearch.trim() && <div className="appointment-candidates">
+          {customers.filter((customer) => [customer.full_name, customer.wechat_name, customer.wechat_note, customer.phone]
+            .some((value) => value?.toLocaleLowerCase().includes(customerSearch.trim().toLocaleLowerCase()))).map((customer) =>
+              <button type="button" key={customer.id} onClick={() => { setCustomerId(customer.id); setCustomerSearch(customer.full_name); }}>
+                <strong>{customer.full_name} · {customer.customer_type === "non_member" ? "非会员" : "会员"}</strong><small>{[customer.wechat_name, customer.wechat_note, customer.phone && maskPhone(customer.phone), `档案尾号 ${customer.id.slice(-6)}`].filter(Boolean).join(" · ")}</small>
+              </button>)}
+          <button type="button" onClick={() => setNewGuest(true)}><strong>新建非会员「{customerSearch.trim()}」</strong><small>将创建独立档案，不会自动合并同名顾客</small></button>
+        </div>}
+        {(customerId || newGuest) && <p className="security-caption">已选择：{customerSearch}（{newGuest ? "新建非会员" : customers.find((customer) => customer.id === customerId)?.customer_type === "non_member" ? "非会员" : "会员"}）；修改输入可重新选择。</p>}
         <label>预约日期<input type="date" required value={date} onChange={(event) => setDate(event.target.value)} /></label>
         <div className="appointment-time-inputs">
           <label>开始时间<input type="time" min="10:00" max="20:30" step="900" required value={startTime} onChange={(event) => setStartTime(event.target.value)} /></label>
@@ -1220,8 +1278,9 @@ function AppointmentForm({ customers, initialCustomerId, initialDay, onClose, on
         <label>服务项目<input value={servicesText} onChange={(event) => setServicesText(event.target.value)} placeholder="例如：剪发、染发" /></label>
         <label>顾客需求<textarea rows={2} value={specialRequest} onChange={(event) => setSpecialRequest(event.target.value)} placeholder="选填" /></label>
         <label>备注<textarea rows={2} value={note} onChange={(event) => setNote(event.target.value)} placeholder="选填" /></label>
+        </fieldset>
         <p className="security-caption">同一时间可安排多位顾客；预约取消会保留记录。到店时点“记录到店”，用于统计提前或迟到习惯。</p>
-        <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy}>{busy ? "保存中…" : "保存预约"}</button></div>
+        <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose} disabled={busy}>取消</button><button className="primary-button" disabled={busy}>{busy ? "保存中…" : retryOnly ? "重试核对预约" : "保存预约"}</button></div>
       </form>
     </Modal>
   );
@@ -1248,11 +1307,12 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
   const [appointmentLoading, setAppointmentLoading] = useState(true);
   const [appointmentError, setAppointmentError] = useState("");
   const visitDays = daysSince(customer.last_visit_at);
+  const isGuest = customer.customer_type === "non_member";
   useEffect(() => {
     let active = true;
     setChargeSummary(null);
     setChargeError("");
-    if (readOnly) {
+    if (readOnly || isGuest) {
       setChargeLoading(false);
       return () => { active = false; };
     }
@@ -1266,7 +1326,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
       if (active) setChargeLoading(false);
     });
     return () => { active = false; };
-  }, [customer.id, customer.balance_cents, readOnly]);
+  }, [customer.id, customer.balance_cents, readOnly, isGuest]);
 
   useEffect(() => {
     let active = true;
@@ -1364,18 +1424,18 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
         <Initial name={customer.full_name} large />
         <h1>{customer.full_name}</h1>
         <p className="muted">{customer.wechat_name || "微信名称未填写"}{customer.wechat_note ? ` · ${customer.wechat_note}` : ""}</p>
-        <div className="tag-row">{customer.discount_percent !== null && <span className="soft-tag">{customer.discount_percent / 10} 折会员</span>}{customer.tags?.map((tag) => <span className="soft-tag" key={tag}>{tag}</span>)}</div>
+        <div className="tag-row">{isGuest ? <span className="soft-tag">非会员</span> : customer.discount_percent !== null && <span className="soft-tag">{customer.discount_percent / 10} 折会员</span>}{customer.tags?.map((tag) => <span className="soft-tag" key={tag}>{tag}</span>)}</div>
         <button className="secondary-button edit-profile-button" disabled={readOnly} onClick={onEdit}>编辑资料</button>
       </div>
 
-      <div className="balance-panel">
+      {!isGuest && <div className="balance-panel">
         <div><span>会员余额</span><strong>{formatMoney(customer.balance_cents)}</strong></div>
         <span className="balance-lock">由服务器核验</span>
-      </div>
+      </div>}
 
       <div className="quick-actions">
-        <button onClick={onCharge} disabled={readOnly} title={readOnly ? "演示模式不可记账" : undefined}><span>−</span>消费</button>
-        <button onClick={onRecharge} disabled={readOnly} title={readOnly ? "演示模式不可记账" : undefined}><span>＋</span>续费/充值</button>
+        {!isGuest && <button onClick={onCharge} disabled={readOnly} title={readOnly ? "演示模式不可记账" : undefined}><span>−</span>消费</button>}
+        {!isGuest && <button onClick={onRecharge} disabled={readOnly} title={readOnly ? "演示模式不可记账" : undefined}><span>＋</span>续费/充值</button>}
         <button onClick={onAppointment} disabled={readOnly} title={readOnly ? "演示模式不可保存预约" : undefined}><span>▦</span>预约</button>
         <button disabled title="回访功能尚未完成"><span>♡</span>回访</button>
       </div>
@@ -1387,7 +1447,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
         {customer.important_note && <div className="important-note"><b>重点注意</b><p>{customer.important_note}</p></div>}
         {customer.notes && <div className="note-block"><span>备注</span><p>{customer.notes}</p></div>}
       </div>
-      <section className="service-history">
+      {!isGuest && <section className="service-history">
         <div className="section-heading"><div><h2>会员卡扣款统计</h2><p>仅统计系统中已记账的会员卡扣款</p></div></div>
         {readOnly && <p className="muted">联网后可查看已记录的会员卡扣款。</p>}
         {!readOnly && chargeLoading && <div className="loading-line">正在读取扣款记录…</div>}
@@ -1403,7 +1463,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
             <p className="settings-note">仅包含系统已记录的会员卡扣款，不含充值、现金或微信收款；缺失的历史不会自动补算。</p>
           </div> : <EmptyState title="暂无会员卡扣款记录" detail="只有确认记账的会员卡扣款会计入；未记录的历史消费无法统计。" />
         )}
-      </section>
+      </section>}
       <section className="service-history">
         <div className="section-heading">
           <div><h2>服务记录</h2><p>从开始记录之日起逐步累计</p></div>
@@ -1463,7 +1523,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
         </div>
       </section>
       <section className="member-appointment-history">
-        <div className="section-heading"><div><h2>预约习惯</h2><p>取消和爽约也会保留在会员记录里</p></div></div>
+        <div className="section-heading">        <div><h2>预约习惯</h2><p>取消和爽约也会保留在顾客记录里</p></div></div>
         {appointmentError && <div className="notice error-notice" role="alert">{appointmentError}</div>}
         {appointmentLoading && <div className="loading-line">正在读取预约记录…</div>}
         {appointments.length > 0 && <>
@@ -1622,7 +1682,7 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
         <label>微信名称<input value={wechat} onChange={(event) => setWechat(event.target.value)} placeholder="用于搜索和匹配" /></label>
         <label>微信备注<input value={wechatNote} onChange={(event) => setWechatNote(event.target.value)} placeholder="选填" /></label>
         <label>手机号<input type="tel" inputMode="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="选填" /></label>
-        <label>会员折扣（选填，%）<input type="number" min="0" max="100" step="1" value={discount} onChange={(event) => setDiscount(event.target.value)} placeholder="例如 60 表示六折" /></label>
+        {initialCustomer?.customer_type !== "non_member" && <label>会员折扣（选填，%）<input type="number" min="0" max="100" step="1" value={discount} onChange={(event) => setDiscount(event.target.value)} placeholder="例如 60 表示六折" /></label>}
         <label>偏好备注<textarea value={preference} onChange={(event) => setPreference(event.target.value)} rows={2} placeholder="例如：喜欢自然蓬松" /></label>
         <label>普通备注<textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={2} placeholder="选填" /></label>
         <label>重要注意事项<textarea value={importantNote} onChange={(event) => setImportantNote(event.target.value)} rows={2} placeholder="选填" /></label>

@@ -1,6 +1,6 @@
 import { customerCache, type CachedCustomer, type PendingTransaction } from "./db";
 import { supabase } from "./supabase";
-import type { Appointment, AppointmentStatus, Customer, LedgerKind, MemberCharge, NewAppointment, NewCustomer, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord } from "./types";
+import type { Appointment, AppointmentStatus, Customer, LedgerKind, MemberCharge, NewAppointment, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord } from "./types";
 
 async function loadAllById<T extends { id: string }>(
   fetchPage: (afterId: string | null) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>
@@ -251,6 +251,44 @@ export async function createAppointment(input: NewAppointment): Promise<Appointm
     .single();
   if (error) throw new Error(error.message);
   return data as Appointment;
+}
+
+export async function createGuestAppointment(input: NewGuestAppointment, requestId: string): Promise<{ customer: Customer; appointment: Appointment; cacheWarning: string | null }> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网后才能保存预约。");
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const { data, error } = await supabase.rpc("create_non_member_appointment", {
+    p_request_id: requestId,
+    p_name: input.customer_name,
+    p_starts_at: input.starts_at,
+    p_ends_at: input.ends_at,
+    p_services: input.services,
+    p_special_request: input.special_request,
+    p_note: input.note
+  });
+  if (error) {
+    if (error.code === "PGRST202" || /could not find the function/i.test(error.message)) {
+      throw new Error("请先在 Supabase 执行 0005_non_member_appointments.sql 数据库更新，再创建非会员预约。");
+    }
+    throw new Error(`预约结果未确认：${error.message}。请保持内容不变重试，或先核对日程和非会员档案。`);
+  }
+  const result = Array.isArray(data) ? data[0] : data;
+  if (!result?.customer?.id || result.customer.customer_type !== "non_member"
+    || !result?.appointment?.id || result.appointment.customer_id !== result.customer.id) {
+    throw new Error("服务器未返回有效预约结果，请保持内容不变重试，或先核对日程和非会员档案。");
+  }
+  const customer = result.customer as Customer;
+  let cacheWarning: string | null = null;
+  try {
+    await customerCache.customers.put({
+      ...customer,
+      user_id: userData.user.id,
+      cache_key: `${userData.user.id}:${customer.id}`
+    });
+  } catch {
+    cacheWarning = "预约和档案已保存，但本机缓存更新失败；离线时可能看不到新档案。";
+  }
+  return { customer, appointment: result.appointment as Appointment, cacheWarning };
 }
 
 export async function updateAppointmentStatus(appointmentId: string, status: AppointmentStatus, previousStatus: AppointmentStatus): Promise<Appointment> {

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   from: vi.fn(),
   bulkPut: vi.fn(),
+  put: vi.fn(),
   cachedCustomers: vi.fn()
 }));
 
@@ -23,7 +24,7 @@ vi.mock("./db", () => ({
     },
     customers: {
       get: async () => undefined,
-      put: async () => undefined,
+      put: mocks.put,
       bulkPut: mocks.bulkPut,
       where: () => ({ equals: () => ({ toArray: mocks.cachedCustomers }) })
     }
@@ -41,7 +42,47 @@ vi.mock("./supabase", () => ({
   }
 }));
 
-import { applyLedgerTransaction, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus } from "./data";
+import { applyLedgerTransaction, createGuestAppointment, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus } from "./data";
+
+describe("non-member appointment creation", () => {
+  const input = {
+    customer_name: "测试顾客",
+    starts_at: "2026-03-01T10:00:00Z",
+    ends_at: "2026-03-01T11:00:00Z",
+    services: ["剪发"],
+    special_request: null,
+    note: null
+  };
+  beforeEach(() => {
+    mocks.rpc.mockReset();
+    mocks.put.mockReset().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { onLine: true });
+  });
+
+  it("retries an uncertain request using the same key and payload", async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "network error" } })
+      .mockResolvedValueOnce({ data: [{ customer: { id: "guest", customer_type: "non_member" }, appointment: { id: "appointment", customer_id: "guest" } }], error: null });
+    await expect(createGuestAppointment(input, "request")).rejects.toThrow("结果未确认");
+    await expect(createGuestAppointment(input, "request")).resolves.toMatchObject({ customer: { id: "guest" }, appointment: { id: "appointment" } });
+    expect(mocks.rpc.mock.calls[0]).toEqual(mocks.rpc.mock.calls[1]);
+  });
+
+  it("explains the required migration and rejects incomplete responses", async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: "PGRST202", message: "function not found" } })
+      .mockResolvedValueOnce({ data: [{ customer: { id: "guest" } }], error: null });
+    await expect(createGuestAppointment(input, "request")).rejects.toThrow("0005_non_member_appointments.sql");
+    await expect(createGuestAppointment(input, "request")).rejects.toThrow("服务器未返回有效预约结果");
+  });
+
+  it("reports a cache failure without treating a saved appointment as failed", async () => {
+    mocks.rpc.mockResolvedValue({ data: [{ customer: { id: "guest", customer_type: "non_member" }, appointment: { id: "appointment", customer_id: "guest" } }], error: null });
+    mocks.put.mockRejectedValue(new Error("storage full"));
+    await expect(createGuestAppointment(input, "request")).resolves.toMatchObject({
+      appointment: { id: "appointment" },
+      cacheWarning: expect.stringContaining("预约和档案已保存")
+    });
+  });
+});
 
 describe("customer charge loading", () => {
   beforeEach(() => {

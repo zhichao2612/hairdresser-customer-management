@@ -1,5 +1,6 @@
 export interface Customer {
   id: string;
+  customer_type?: "member" | "non_member";
   full_name: string;
   wechat_name: string | null;
   wechat_note: string | null;
@@ -106,6 +107,8 @@ export interface NewAppointment {
   special_request: string | null;
   note: string | null;
 }
+
+export type NewGuestAppointment = Omit<NewAppointment, "customer_id">;
 
 export type LedgerKind = "recharge" | "charge";
 export type PaymentMethod = "member_balance" | "cash" | "wechat" | "other" | "manual";

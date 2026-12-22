@@ -549,7 +549,7 @@ function Workspace({ session }: { session: Session | null }) {
           />
         ) : (
           <>
-            {page === "home" && <HomePage customers={customers} readOnly={!isSupabaseConfigured || offline} onOpenCustomers={() => navigateTo("customers")} onSelect={openCustomer} />}
+            {page === "home" && <HomePage customers={customers} readOnly={!isSupabaseConfigured || offline} onOpenCustomers={() => navigateTo("customers")} onOpenAppointments={() => navigateTo("appointments")} onSelect={openCustomer} />}
             {page === "customers" && (
               <CustomersPage
                 customers={filteredCustomers}
@@ -774,10 +774,11 @@ function AuthScreen({ initialError }: { initialError: string }) {
   );
 }
 
-function HomePage({ customers, readOnly, onOpenCustomers, onSelect }: {
+function HomePage({ customers, readOnly, onOpenCustomers, onOpenAppointments, onSelect }: {
   customers: Customer[];
   readOnly: boolean;
   onOpenCustomers: () => void;
+  onOpenAppointments: () => void;
   onSelect: (customer: Customer) => void;
 }) {
   const lowBalance = customers.filter((customer) => customer.customer_type !== "non_member" && customer.balance_cents < 5000).length;
@@ -823,14 +824,81 @@ function HomePage({ customers, readOnly, onOpenCustomers, onSelect }: {
       <ServiceOverview readOnly={readOnly} />
 
       <div className="section-heading section-gap">
-        <div><h2>今日工作</h2><p>回访、邀约和预约会集中显示在这里</p></div>
+        <div><h2>今日预约</h2><p>包含取消和爽约记录，具体状态见下方</p></div>
+        <button className="text-button" onClick={onOpenAppointments}>查看日程　→</button>
       </div>
-      <div className="coming-card">
-        <span className="coming-icon">✳</span>
-        <div><strong>工作清单正在搭建</strong><p>回访与邀约自动任务、预约提醒尚未接入，当前不生成虚假提醒。</p></div>
-      </div>
+      <TodayAppointments readOnly={readOnly} onOpenAppointments={onOpenAppointments} />
+      <p className="settings-note">回访和邀约请查看“待邀约”；不会自动发送消息。</p>
     </section>
   );
+}
+
+function TodayAppointments({ readOnly, onOpenAppointments }: { readOnly: boolean; onOpenAppointments: () => void }) {
+  const [day, setDay] = useState(localDateInput);
+  const [refresh, setRefresh] = useState(0);
+  const [online, setOnline] = useState(navigator.onLine);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [loading, setLoading] = useState(!readOnly);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const updateDay = () => setDay(localDateInput());
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        setOnline(navigator.onLine);
+        updateDay();
+        setRefresh((current) => current + 1);
+      }
+    };
+    const onNetworkChange = () => {
+      setOnline(navigator.onLine);
+      updateDay();
+    };
+    const timer = window.setInterval(updateDay, 60000);
+    window.addEventListener("focus", onVisible);
+    window.addEventListener("online", onNetworkChange);
+    window.addEventListener("offline", onNetworkChange);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onVisible);
+      window.removeEventListener("online", onNetworkChange);
+      window.removeEventListener("offline", onNetworkChange);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setAppointments([]);
+    setError("");
+    if (readOnly || !online) {
+      setLoading(false);
+      return () => { active = false; };
+    }
+    setLoading(true);
+    void loadAppointmentsForDay(day).then((items) => {
+      if (active) setAppointments(items);
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : "读取今日预约失败。");
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [day, readOnly, online, refresh]);
+
+  if (readOnly || !online) return <p className="muted">演示或离线状态无法查看今日预约，请确认配置和网络后刷新。</p>;
+  if (loading) return <div className="loading-line">正在读取今日预约…</div>;
+  if (error) return <div className="notice error-notice" role="alert">今日预约读取失败：{error} <button className="text-button" onClick={() => setRefresh((current) => current + 1)}>重试</button></div>;
+  if (!appointments.length) return <EmptyState title="今天暂无预约" detail="可在预约日程中添加。" />;
+  return <div className="customer-stack">
+    {appointments.slice(0, 3).map((appointment) => <button className="recent-customer" key={appointment.id} onClick={onOpenAppointments}>
+      <span className="recent-main"><strong>{new Date(appointment.starts_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} · {appointment.customer_name}</strong>
+        <small>{appointment.services.join("、") || "服务项目未填写"}</small></span>
+      <span className="recent-trailing">{appointmentStatusLabels[appointment.status]}<b>›</b></span>
+    </button>)}
+    {appointments.length > 3 && <button className="text-button" onClick={onOpenAppointments}>查看全部 {appointments.length} 条预约 →</button>}
+  </div>;
 }
 
 function ServiceCategoryGrid({ totals, days }: { totals: ReturnType<typeof summarizeServiceCategories>; days?: ReturnType<typeof summarizeCustomerServiceCategories>["days"] }) {

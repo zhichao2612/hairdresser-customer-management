@@ -314,7 +314,7 @@ function AuthScreen() {
           {message && <div className="inline-message" role="status">{message}</div>}
           <button className="primary-button wide-button" disabled={busy}>{busy ? "请稍候…" : mode === "login" ? "登录" : "创建账号"}</button>
         </form>
-        {mode === "signup" && confirmationPending && <button className="text-button centered" disabled={busy || !email.trim()} onClick={() => void resendConfirmation()}>{busy ? "正在发送…" : "没有收到邮件？重新发送验证邮件"}</button>}
+        {mode === "signup" && email.trim() && <button className="text-button centered" disabled={busy} onClick={() => void resendConfirmation()}>{busy ? "正在发送…" : confirmationPending ? "没有收到邮件？重新发送验证邮件" : "重新发送验证邮件"}</button>}
         <button className="text-button centered" onClick={() => { setMode(mode === "login" ? "signup" : "login"); setMessage(""); setConfirmationPending(false); }}>
           {mode === "login" ? "首次使用？创建个人账号" : "已有账号？返回登录"}
         </button>

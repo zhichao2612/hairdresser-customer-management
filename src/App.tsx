@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import type { PendingTransaction } from "./db";
-import { applyLedgerTransaction, completeServiceFollowUp, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
+import { applyLedgerTransaction, completeServiceFollowUp, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
 import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, reminderCategories, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits, type ReminderCategory, type ReminderRules } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
-import type { Appointment, AppointmentStatus, Customer, LedgerKind, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
+import type { Appointment, AppointmentStatus, Customer, FollowUpHistory, LedgerKind, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
 
 type Page = "home" | "customers" | "voice" | "appointments" | "invites" | "settings";
 
@@ -1327,6 +1327,47 @@ function FollowUpDialog({ record, onClose, onCompleted }: {
   </Modal>;
 }
 
+function CustomerFollowUpHistory({ customerId, readOnly, revision }: { customerId: string; readOnly: boolean; revision: number }) {
+  const [records, setRecords] = useState<FollowUpHistory[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    setRecords([]);
+    setError("");
+    if (readOnly) {
+      setLoading(false);
+      return () => { active = false; };
+    }
+    setLoading(true);
+    void loadCustomerFollowUpHistory(customerId).then((items) => {
+      if (active) setRecords(items);
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : "读取回访历史失败。");
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [customerId, readOnly, revision]);
+
+  return <section className="service-history">
+    <div className="section-heading"><div><h2>回访历史</h2><p>已完成回访的时间和总结</p></div></div>
+    {readOnly && <p className="muted">联网后可查看回访历史。</p>}
+    {!readOnly && loading && <div className="loading-line">正在读取回访历史…</div>}
+    {!readOnly && error && <div className="notice error-notice" role="alert">回访历史读取失败：{error}</div>}
+    {!readOnly && !loading && !error && records.length === 0 && <EmptyState title="暂无已完成的回访" detail="完成回访后，记录会显示在这里。" />}
+    {!readOnly && !loading && !error && <div className="service-record-stack">
+      {records.map((record) => <article className="service-record-card" key={record.id}>
+        <div className="service-record-heading"><div><strong>完成：{new Date(record.completed_at).toLocaleString("zh-CN")}</strong>
+          <small>计划回访：{new Date(record.due_at).toLocaleDateString("zh-CN")}</small></div></div>
+        <p>开始：{new Date(record.started_at).toLocaleString("zh-CN")}（设备时间）</p>
+        <p><b>回访总结：</b>{record.summary || "无"}</p>
+      </article>)}
+    </div>}
+  </section>;
+}
+
 function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onRecharge, onCharge, onServiceSaved }: {
   customer: Customer;
   readOnly: boolean;
@@ -1342,6 +1383,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
   const [serviceError, setServiceError] = useState("");
   const [showServiceForm, setShowServiceForm] = useState(false);
   const [followUpToComplete, setFollowUpToComplete] = useState<ServiceRecord | null>(null);
+  const [followUpRevision, setFollowUpRevision] = useState(0);
   const [chargeSummary, setChargeSummary] = useState<ReturnType<typeof summarizeMemberCharges> | null>(null);
   const [chargeLoading, setChargeLoading] = useState(true);
   const [chargeError, setChargeError] = useState("");
@@ -1577,8 +1619,10 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
       </section>
       {followUpToComplete && <FollowUpDialog record={followUpToComplete} onClose={() => setFollowUpToComplete(null)} onCompleted={(updated) => {
         setServiceRecords((current) => current.map((record) => record.id === updated.id ? updated : record));
+        setFollowUpRevision((current) => current + 1);
         setFollowUpToComplete(null);
       }} />}
+      <CustomerFollowUpHistory customerId={customer.id} readOnly={readOnly} revision={followUpRevision} />
       <section className="member-appointment-history">
         <div className="section-heading">        <div><h2>预约习惯</h2><p>取消和爽约也会保留在顾客记录里</p></div></div>
         {appointmentError && <div className="notice error-notice" role="alert">{appointmentError}</div>}

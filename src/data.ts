@@ -1,6 +1,6 @@
 import { customerCache, type CachedCustomer, type PendingTransaction } from "./db";
 import { supabase } from "./supabase";
-import type { Appointment, AppointmentStatus, Customer, LedgerKind, MemberCharge, NewAppointment, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord } from "./types";
+import type { Appointment, AppointmentStatus, Customer, FollowUpHistory, LedgerKind, MemberCharge, NewAppointment, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord } from "./types";
 
 const MEDIA_BUCKET = "customer-media";
 export interface CustomerMedia {
@@ -227,6 +227,37 @@ export async function loadServiceRecords(customerId: string): Promise<ServiceRec
     return query;
   });
   return records.sort((a, b) => b.service_date.localeCompare(a.service_date));
+}
+
+export async function loadCustomerFollowUpHistory(customerId: string): Promise<FollowUpHistory[]> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网后才能查看回访历史。");
+  const client = supabase;
+  const { data: userData, error: userError } = await client.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const userId = userData.user.id;
+  type HistoryRow = FollowUpHistory & {
+    user_id: string;
+    service_records: { customer_id: string; user_id: string };
+  };
+  const records = await loadAllById<HistoryRow>((afterId) => {
+    let query = client.from("service_follow_up_history")
+      .select("id, user_id, due_at, started_at, completed_at, summary, service_records!inner(customer_id, user_id)")
+      .eq("user_id", userId)
+      .eq("service_records.user_id", userId)
+      .eq("service_records.customer_id", customerId)
+      .order("id").limit(500);
+    if (afterId !== null) query = query.gt("id", afterId);
+    return query.overrideTypes<HistoryRow[], { merge: false }>();
+  });
+  for (const record of records) {
+    if (record.user_id !== userId || record.service_records?.user_id !== userId
+      || record.service_records?.customer_id !== customerId
+      || ![record.due_at, record.started_at, record.completed_at].every((date) => typeof date === "string" && Number.isFinite(Date.parse(date)))
+      || (record.summary !== null && typeof record.summary !== "string")) {
+      throw new Error("回访历史包含无法核对的记录，请稍后重试。");
+    }
+  }
+  return records.sort((a, b) => Date.parse(b.completed_at) - Date.parse(a.completed_at));
 }
 
 export async function loadCustomerCharges(customerId: string): Promise<MemberCharge[]> {

@@ -75,6 +75,14 @@ export interface MemberCharge {
   created_at: string;
 }
 
+export interface FollowUpHistory {
+  id: string;
+  due_at: string;
+  started_at: string;
+  completed_at: string;
+  summary: string | null;
+}
+
 export interface ReminderServiceRecord {
   id: string;
   customer_id: string;

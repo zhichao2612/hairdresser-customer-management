@@ -45,7 +45,7 @@ vi.mock("./supabase", () => ({
   }
 }));
 
-import { applyLedgerTransaction, completeServiceFollowUp, createGuestAppointment, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
+import { applyLedgerTransaction, completeServiceFollowUp, createGuestAppointment, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
 
 describe("follow-up information", () => {
   beforeEach(() => {
@@ -109,6 +109,52 @@ describe("follow-up information", () => {
     expect(query.update).toHaveBeenCalledWith(input);
     await expect(updateCustomer("customer", input, "version")).rejects.toThrow("已改变或无法访问");
     await expect(updateCustomer("customer", input)).rejects.toThrow("重新读取顾客资料");
+  });
+
+  it("reads every page of the selected customer's history in completion order", async () => {
+    const record = (id: string, completed: string) => ({
+      id, user_id: "test-user", due_at: "2026-03-01T12:00:00Z", started_at: completed,
+      completed_at: completed, summary: "虚构总结", service_records: { customer_id: "customer", user_id: "test-user" }
+    });
+    const pages = [
+      { data: [record("a", "2026-03-02T12:00:00Z")], error: null },
+      { data: [record("b", "2026-04-02T12:00:00Z")], error: null },
+      { data: [], error: null }
+    ];
+    const query = {
+      select: vi.fn().mockReturnThis(), overrideTypes: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(), gt: vi.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) => Promise.resolve(pages.shift()).then(resolve, reject)
+    };
+    mocks.from.mockReturnValue(query);
+    expect((await loadCustomerFollowUpHistory("customer")).map((item) => item.id)).toEqual(["b", "a"]);
+    expect(query.eq).toHaveBeenCalledWith("user_id", "test-user");
+    expect(query.eq).toHaveBeenCalledWith("service_records.user_id", "test-user");
+    expect(query.eq).toHaveBeenCalledWith("service_records.customer_id", "customer");
+    expect(query.gt).toHaveBeenCalledWith("id", "a");
+  });
+
+  it("rejects foreign, malformed or incomplete history instead of showing a partial result", async () => {
+    const record = {
+      id: "a", user_id: "test-user", due_at: "2026-03-01T12:00:00Z",
+      started_at: "2026-03-02T12:00:00Z", completed_at: "2026-03-02T12:00:00Z",
+      summary: "无", service_records: { customer_id: "other", user_id: "test-user" }
+    };
+    const pages = [
+      { data: [record], error: null }, { data: [], error: null },
+      { data: [{ ...record, service_records: { customer_id: "customer", user_id: "test-user" }, completed_at: "bad" }], error: null },
+      { data: [], error: null },
+      { data: [record], error: null }, { data: null, error: { message: "network failure" } }
+    ];
+    const query = {
+      select: vi.fn().mockReturnThis(), overrideTypes: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(), gt: vi.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) => Promise.resolve(pages.shift()).then(resolve, reject)
+    };
+    mocks.from.mockReturnValue(query);
+    await expect(loadCustomerFollowUpHistory("customer")).rejects.toThrow("无法核对");
+    await expect(loadCustomerFollowUpHistory("customer")).rejects.toThrow("无法核对");
+    await expect(loadCustomerFollowUpHistory("customer")).rejects.toThrow("network failure");
   });
 });
 

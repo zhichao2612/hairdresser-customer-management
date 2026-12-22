@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import type { PendingTransaction } from "./db";
-import { applyLedgerTransaction, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
+import { applyLedgerTransaction, completeServiceFollowUp, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
 import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, reminderCategories, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits, type ReminderCategory, type ReminderRules } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { Appointment, AppointmentStatus, Customer, LedgerKind, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
@@ -277,7 +277,7 @@ function Workspace({ session }: { session: Session | null }) {
   async function handleUpdateCustomer(input: NewCustomer) {
     if (!selected) return;
     try {
-      const customer = await updateCustomer(selected.id, input);
+      const customer = await updateCustomer(selected.id, input, selected.updated_at);
       setCustomers((current) => current.map((item) => item.id === customer.id ? customer : item));
       setSelected(customer);
       setShowEditCustomer(false);
@@ -958,7 +958,9 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
   const [loadingRecords, setLoadingRecords] = useState(true);
   const [error, setError] = useState("");
   const [discountFilter, setDiscountFilter] = useState("all");
+  const [statusAvailable, setStatusAvailable] = useState(false);
   const [now, setNow] = useState(() => new Date());
+  const [followUpToComplete, setFollowUpToComplete] = useState<ReminderServiceRecord | null>(null);
 
   useEffect(() => {
     const refresh = () => setNow(new Date());
@@ -981,8 +983,11 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
     }
     setLoadingRecords(true);
     setError("");
-    void loadReminderServiceRecords().then((items) => {
-      if (active) setRecords(items);
+    void loadReminderRecordsWithStatus().then((result) => {
+      if (active) {
+        setRecords(result.records);
+        setStatusAvailable(result.statusAvailable);
+      }
     }).catch((reason: unknown) => {
       if (active) setError(reason instanceof Error ? reason.message : "读取邀约记录失败。");
     }).finally(() => {
@@ -1027,18 +1032,28 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
       {!readOnly && loadingRecords && <div className="loading-line">正在计算邀约名单…</div>}
       {!readOnly && !loadingRecords && !error && !reminderSummary.error && (
         <div className="customer-stack invite-list">
-          {filteredDueCustomers.map(({ customer, reasons }) => (
-            <button className="customer-row" key={customer.id} onClick={() => onSelect(customer)}>
-              <Initial name={customer.full_name} />
-              <span className="customer-main"><strong>{customer.full_name}</strong><small>{reasons.join(" · ")}</small></span>
-              <span className="customer-meta"><strong>{customer.customer_type === "non_member" ? "非会员" : customer.discount_percent === null ? "原价" : `${customer.discount_percent / 10}折`}</strong><small>{customer.last_visit_at ? `${daysSince(customer.last_visit_at)} 天前到店` : "暂无到店记录"}</small></span>
-              <span className="chevron">›</span>
-            </button>
+          {filteredDueCustomers.map(({ customer, reasons, followUpRecords }) => (
+            <div key={customer.id}>
+              <button className="customer-row" onClick={() => onSelect(customer)}>
+                <Initial name={customer.full_name} />
+                <span className="customer-main"><strong>{customer.full_name}</strong><small>{reasons.join(" · ")}</small></span>
+                <span className="customer-meta"><strong>{customer.customer_type === "non_member" ? "非会员" : customer.discount_percent === null ? "原价" : `${customer.discount_percent / 10}折`}</strong><small>{customer.last_visit_at ? `${daysSince(customer.last_visit_at)} 天前到店` : "暂无到店记录"}</small></span>
+                <span className="chevron">›</span>
+              </button>
+              {statusAvailable && followUpRecords.map((record) => <button className="secondary-button follow-up-action" key={record.id} onClick={() => setFollowUpToComplete(record)}>
+                待回访 · {record.follow_up_at && new Date(record.follow_up_at).toLocaleDateString("zh-CN")}
+              </button>)}
+            </div>
           ))}
           {!filteredDueCustomers.length && <EmptyState title="暂时没有符合条件的顾客" detail="可在“我的”中设置各项目提醒天数，或调整折扣筛选。" />}
         </div>
       )}
-      {!readOnly && commandDays === null && <p className="settings-note">计划回访尚不能标记完成，过期日期会继续显示；联系前请核对是否已回访。本页面不会自动发送消息。</p>}
+      {!readOnly && !loadingRecords && !error && !statusAvailable && commandDays === null && <p className="settings-note">数据库尚未更新回访状态；过期计划会继续显示，联系前请核对是否已回访。</p>}
+      {!readOnly && commandDays === null && <p className="settings-note">点击待回访可填写总结并确认完成；本页面不会自动发送消息。</p>}
+      {followUpToComplete && <FollowUpDialog record={followUpToComplete} onClose={() => setFollowUpToComplete(null)} onCompleted={(updated) => {
+        setRecords((current) => current.map((record) => record.id === updated.id ? { ...record, follow_up_completed_at: updated.follow_up_completed_at } : record));
+        setFollowUpToComplete(null);
+      }} />}
     </section>
   );
 }
@@ -1269,6 +1284,49 @@ function AppointmentForm({ customers, initialCustomerId, initialDay, onClose, on
   );
 }
 
+function FollowUpDialog({ record, onClose, onCompleted }: {
+  record: Pick<ReminderServiceRecord, "id" | "customer_id" | "follow_up_at">;
+  onClose: () => void;
+  onCompleted: (record: ServiceRecord) => void;
+}) {
+  const [startedAt] = useState(() => new Date().toISOString());
+  const [requestId] = useState(() => crypto.randomUUID());
+  const [summary, setSummary] = useState("");
+  const [submittedSummary, setSubmittedSummary] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !record.follow_up_at) return;
+    const text = submittedSummary ?? (summary.trim() || "无");
+    setSubmittedSummary(text);
+    setBusy(true);
+    setError("");
+    try {
+      onCompleted(await completeServiceFollowUp(record.customer_id, record.id, record.follow_up_at, startedAt, text, requestId));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "回访结果未确认，请核对后重试。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Modal title="回访总结" onClose={() => { if (!busy) onClose(); }}>
+    <form className="stack-form" onSubmit={(event) => void submit(event)}>
+      <p>开始时间（本机时间）：{new Date(startedAt).toLocaleString("zh-CN")}</p>
+      <label>回访总结<textarea rows={4} maxLength={2000} value={summary} disabled={busy || submittedSummary !== null} onChange={(event) => setSummary(event.target.value)} placeholder="由发型师填写；留空记为“无”" /></label>
+      <p className="security-caption">{submittedSummary === null ? "完成后保存开始时间和总结；取消不会保存。" : "已提交的回访状态可能已保存，请核对后再操作。"}本页面不会自动发送消息。</p>
+      {error && <div className="notice error-notice" role="alert">{error}</div>}
+      {submittedSummary !== null && <p className="settings-note">如结果未确认，请重试核对；关闭后应先重新读取顾客记录。</p>}
+      <div className="form-actions">
+        <button type="button" className="secondary-button" disabled={busy} onClick={onClose}>{submittedSummary === null ? "取消" : "关闭并核对"}</button>
+        <button className="primary-button" disabled={busy}>{busy ? "正在保存…" : submittedSummary === null ? "完成回访" : "重试核对"}</button>
+      </div>
+    </form>
+  </Modal>;
+}
+
 function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onRecharge, onCharge, onServiceSaved }: {
   customer: Customer;
   readOnly: boolean;
@@ -1283,12 +1341,14 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
   const [serviceLoading, setServiceLoading] = useState(true);
   const [serviceError, setServiceError] = useState("");
   const [showServiceForm, setShowServiceForm] = useState(false);
+  const [followUpToComplete, setFollowUpToComplete] = useState<ServiceRecord | null>(null);
   const [chargeSummary, setChargeSummary] = useState<ReturnType<typeof summarizeMemberCharges> | null>(null);
   const [chargeLoading, setChargeLoading] = useState(true);
   const [chargeError, setChargeError] = useState("");
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [appointmentLoading, setAppointmentLoading] = useState(true);
   const [appointmentError, setAppointmentError] = useState("");
+  const serviceHistoryRef = useRef<HTMLElement>(null);
   const visitDays = daysSince(customer.last_visit_at);
   const isGuest = customer.customer_type === "non_member";
   useEffect(() => {
@@ -1420,13 +1480,15 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
         {!isGuest && <button onClick={onCharge} disabled={readOnly} title={readOnly ? "演示模式不可记账" : undefined}><span>−</span>消费</button>}
         {!isGuest && <button onClick={onRecharge} disabled={readOnly} title={readOnly ? "演示模式不可记账" : undefined}><span>＋</span>续费/充值</button>}
         <button onClick={onAppointment} disabled={readOnly} title={readOnly ? "演示模式不可保存预约" : undefined}><span>▦</span>预约</button>
-        <button disabled title="回访功能尚未完成"><span>♡</span>回访</button>
+        <button disabled={readOnly} title="查看服务记录中的回访计划" onClick={() => serviceHistoryRef.current?.scrollIntoView({ behavior: "smooth" })}><span>♡</span>回访</button>
       </div>
 
       <div className="detail-card">
         <div className="detail-line"><span>最近到店</span><strong>{customer.last_visit_at ? new Date(customer.last_visit_at).toLocaleDateString("zh-CN") : "暂无记录"}{visitDays !== null && <small> · {visitDays} 天前</small>}</strong></div>
         <div className="detail-line"><span>手机号</span><strong>{customer.phone ? maskPhone(customer.phone) : "未填写"}</strong></div>
         <div className="detail-line"><span>顾客偏好</span><strong>{customer.preference || "暂无记录"}</strong></div>
+        <div className="detail-line"><span>资料中的回访日期</span><strong>{customer.follow_up_date === undefined ? "需更新数据库" : customer.follow_up_date || "未填写"}</strong></div>
+        {customer.follow_up_note && <div className="note-block"><span>回访备注</span><p>{customer.follow_up_note}</p></div>}
         {customer.important_note && <div className="important-note"><b>重点注意</b><p>{customer.important_note}</p></div>}
         {customer.notes && <div className="note-block"><span>备注</span><p>{customer.notes}</p></div>}
       </div>
@@ -1448,7 +1510,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
           </div> : <EmptyState title="暂无会员卡扣款记录" detail="只有确认记账的会员卡扣款会计入；未记录的历史消费无法统计。" />
         )}
       </section>}
-      <section className="service-history">
+      <section className="service-history" ref={serviceHistoryRef}>
         <div className="section-heading">
           <div><h2>服务记录</h2><p>从开始记录之日起逐步累计</p></div>
           <button className="primary-button add-button" disabled={readOnly} onClick={() => setShowServiceForm(true)}>＋ 记录本次</button>
@@ -1501,11 +1563,22 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
                   {record.next_perm_at && `下次烫发建议 ${new Date(record.next_perm_at).toLocaleDateString("zh-CN")} `}
                   {record.next_color_at && `下次染发建议 ${new Date(record.next_color_at).toLocaleDateString("zh-CN")}`}
                 </small>}
+                {record.follow_up_at && (record.follow_up_completed_at
+                  ? <div className="note-block"><span>已回访 · {new Date(record.follow_up_completed_at).toLocaleString("zh-CN")}</span>
+                    {record.follow_up_started_at && <p>开始时间：{new Date(record.follow_up_started_at).toLocaleString("zh-CN")}</p>}
+                    <p>回访总结：{record.follow_up_summary || "无"}</p></div>
+                  : record.follow_up_completed_at === null
+                    ? <button className="secondary-button" disabled={readOnly} onClick={() => setFollowUpToComplete(record)}>待回访</button>
+                    : <p className="settings-note">需要执行 0008 数据库更新后才能记录回访状态。</p>)}
               </article>
             );
           })}
         </div>
       </section>
+      {followUpToComplete && <FollowUpDialog record={followUpToComplete} onClose={() => setFollowUpToComplete(null)} onCompleted={(updated) => {
+        setServiceRecords((current) => current.map((record) => record.id === updated.id ? updated : record));
+        setFollowUpToComplete(null);
+      }} />}
       <section className="member-appointment-history">
         <div className="section-heading">        <div><h2>预约习惯</h2><p>取消和爽约也会保留在顾客记录里</p></div></div>
         {appointmentError && <div className="notice error-notice" role="alert">{appointmentError}</div>}
@@ -1686,6 +1759,8 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
   const [preference, setPreference] = useState(initialCustomer?.preference ?? "");
   const [notes, setNotes] = useState(initialCustomer?.notes ?? "");
   const [importantNote, setImportantNote] = useState(initialCustomer?.important_note ?? "");
+  const [followUpDate, setFollowUpDate] = useState(initialCustomer?.follow_up_date ?? "");
+  const [followUpNote, setFollowUpNote] = useState(initialCustomer?.follow_up_note ?? "");
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent) {
@@ -1702,7 +1777,9 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
         discount_percent: discount ? Number(discount) : null,
         notes: notes.trim() || null,
         preference: preference.trim() || null,
-        important_note: importantNote.trim() || null
+        important_note: importantNote.trim() || null,
+        ...(followUpDate !== (initialCustomer?.follow_up_date ?? "") ? { follow_up_date: followUpDate || null } : {}),
+        ...(followUpNote !== (initialCustomer?.follow_up_note ?? "") ? { follow_up_note: followUpNote.trim() || null } : {})
       });
     } catch (reason) {
       setFormError(reason instanceof Error ? reason.message : "保存顾客资料失败。");
@@ -1722,6 +1799,9 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
         {initialCustomer?.customer_type !== "non_member" && <label>会员折扣（选填，%）<input type="number" min="0" max="100" step="1" value={discount} onChange={(event) => setDiscount(event.target.value)} placeholder="例如 60 表示六折" /></label>}
         <label>偏好备注<textarea value={preference} onChange={(event) => setPreference(event.target.value)} rows={2} placeholder="例如：喜欢自然蓬松" /></label>
         <label>普通备注<textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={2} placeholder="选填" /></label>
+        <label>回访日期<input type="date" value={followUpDate} onChange={(event) => setFollowUpDate(event.target.value)} /></label>
+        <label>回访备注<textarea value={followUpNote} onChange={(event) => setFollowUpNote(event.target.value)} rows={2} placeholder="选填，例如回访内容或顾客反馈" /></label>
+        <p className="security-caption">资料中的回访日期和备注仅作记录，不会自动生成提醒或发送消息；服务记录中的回访计划另行管理。</p>
         <label>重要注意事项<textarea value={importantNote} onChange={(event) => setImportantNote(event.target.value)} rows={2} placeholder="选填" /></label>
         <p className="security-caption">此处只修改顾客资料，不会更改会员余额或消费流水。</p>
         <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy || readOnly}>{busy ? "保存中…" : initialCustomer ? "保存修改" : "保存顾客"}</button></div>

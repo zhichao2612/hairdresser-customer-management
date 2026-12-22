@@ -13,6 +13,9 @@ export interface Customer {
   preference: string | null;
   important_note: string | null;
   created_at: string;
+  updated_at?: string;
+  follow_up_date?: string | null;
+  follow_up_note?: string | null;
 }
 
 export interface NewCustomer {
@@ -24,6 +27,8 @@ export interface NewCustomer {
   notes: string | null;
   preference: string | null;
   important_note: string | null;
+  follow_up_date?: string | null;
+  follow_up_note?: string | null;
 }
 
 export interface ServiceRecord {
@@ -53,12 +58,16 @@ export interface ServiceRecord {
   care_amount_cents: number;
   other_amount_cents: number;
   follow_up_at: string | null;
+  follow_up_completed_at?: string | null;
+  follow_up_started_at?: string | null;
+  follow_up_summary?: string | null;
+  follow_up_request_id?: string | null;
   next_perm_at: string | null;
   next_color_at: string | null;
   created_at: string;
 }
 
-export type NewServiceRecord = Omit<ServiceRecord, "id" | "user_id" | "customer_id" | "created_at">;
+export type NewServiceRecord = Omit<ServiceRecord, "id" | "user_id" | "customer_id" | "created_at" | "follow_up_completed_at" | "follow_up_started_at" | "follow_up_summary" | "follow_up_request_id">;
 
 export interface MemberCharge {
   id: string;
@@ -76,6 +85,7 @@ export interface ReminderServiceRecord {
   care_amount_cents: number;
   other_amount_cents: number;
   follow_up_at: string | null;
+  follow_up_completed_at?: string | null;
 }
 
 export type AppointmentStatus = "pending" | "confirmed" | "arrived" | "in_service" | "completed" | "cancelled" | "rescheduled" | "no_show";

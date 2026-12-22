@@ -168,7 +168,12 @@ export async function createCustomer(input: NewCustomer): Promise<Customer> {
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录后再保存。");
   const { data, error } = await supabase.from("customers").insert({ ...input, user_id: userData.user.id }).select("*").single();
-  if (error) throw new Error(error.message);
+  if (error) {
+    if (["42703", "PGRST204"].includes(error.code) && /follow_up_(date|note)/.test(error.message)) {
+      throw new Error("请先执行 0008 数据库更新，再保存回访日期或备注。");
+    }
+    throw new Error(error.message);
+  }
   const customer = data as Customer;
   await customerCache.customers.put({
     ...customer,
@@ -178,23 +183,36 @@ export async function createCustomer(input: NewCustomer): Promise<Customer> {
   return customer;
 }
 
-export async function updateCustomer(customerId: string, input: NewCustomer): Promise<Customer> {
+export async function updateCustomer(customerId: string, input: NewCustomer, expectedUpdatedAt?: string): Promise<Customer> {
   if (!supabase || !navigator.onLine) throw new Error("需要在线连接 Supabase 后才能修改顾客资料。");
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录后再保存。");
-  const { data, error } = await supabase
+  const changesFollowUp = "follow_up_date" in input || "follow_up_note" in input;
+  if (changesFollowUp && !expectedUpdatedAt) throw new Error("请重新读取顾客资料后再修改回访信息。");
+  let query = supabase
     .from("customers")
     .update(input)
     .eq("id", customerId)
-    .select("*")
-    .single();
-  if (error) throw new Error(error.message);
+    .eq("user_id", userData.user.id);
+  if (changesFollowUp && expectedUpdatedAt) query = query.eq("updated_at", expectedUpdatedAt);
+  const { data, error } = await query.select("*").single();
+  if (error) {
+    if (["42703", "PGRST204"].includes(error.code) && /follow_up_(date|note)/.test(error.message)) {
+      throw new Error("请先执行 0008 数据库更新，再保存回访日期或备注。");
+    }
+    if (changesFollowUp && error.code === "PGRST116") throw new Error("顾客资料可能已改变或无法访问，请重新读取后核对。");
+    throw new Error(error.message);
+  }
   const customer = data as Customer;
-  await customerCache.customers.put({
-    ...customer,
-    user_id: userData.user.id,
-    cache_key: `${userData.user.id}:${customer.id}`
-  });
+  try {
+    await customerCache.customers.put({
+      ...customer,
+      user_id: userData.user.id,
+      cache_key: `${userData.user.id}:${customer.id}`
+    });
+  } catch {
+    throw new Error("服务器已保存顾客资料，但本机缓存更新失败；请重新读取后核对。");
+  }
   return customer;
 }
 
@@ -244,18 +262,65 @@ export async function createServiceRecord(customerId: string, input: NewServiceR
 }
 
 export async function loadReminderServiceRecords(): Promise<ReminderServiceRecord[]> {
+  return loadReminderRecords(false);
+}
+
+class FollowUpStatusUnavailable extends Error {}
+
+async function loadReminderRecords(includeStatus: boolean): Promise<ReminderServiceRecord[]> {
   if (!supabase || !navigator.onLine) throw new Error("需要联网后才能计算回访和邀约名单。");
   const client = supabase;
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
   return loadAllById<ReminderServiceRecord>((afterId) => {
-    let query = client.from("service_records")
-      .select("id, customer_id, service_date, haircut_amount_cents, perm_amount_cents, color_amount_cents, care_amount_cents, other_amount_cents, follow_up_at")
-      .order("id")
-      .limit(500);
+    const table = client.from("service_records");
+    let query = (includeStatus
+      ? table.select("id, customer_id, service_date, haircut_amount_cents, perm_amount_cents, color_amount_cents, care_amount_cents, other_amount_cents, follow_up_at, follow_up_completed_at")
+      : table.select("id, customer_id, service_date, haircut_amount_cents, perm_amount_cents, color_amount_cents, care_amount_cents, other_amount_cents, follow_up_at"))
+      .order("id").limit(500);
     if (afterId !== null) query = query.gt("id", afterId);
-    return query;
+    return query.then((result) => {
+      if (includeStatus && ["42703", "PGRST204"].includes(result.error?.code ?? "") && result.error?.message.includes("follow_up_completed_at")) {
+        throw new FollowUpStatusUnavailable();
+      }
+      return result;
+    });
   });
+}
+
+export async function loadReminderRecordsWithStatus(): Promise<{ records: ReminderServiceRecord[]; statusAvailable: boolean }> {
+  try {
+    return { records: await loadReminderRecords(true), statusAvailable: true };
+  } catch (reason) {
+    if (!(reason instanceof FollowUpStatusUnavailable)) throw reason;
+    return { records: await loadReminderRecords(false), statusAvailable: false };
+  }
+}
+
+export async function completeServiceFollowUp(customerId: string, recordId: string, expectedDueAt: string, startedAt: string, summary: string, requestId: string): Promise<ServiceRecord> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网后才能标记已回访。");
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const { data, error } = await supabase.rpc("complete_service_follow_up", {
+    p_service_record_id: recordId,
+    p_expected_follow_up_at: expectedDueAt,
+    p_started_at: startedAt,
+    p_summary: summary.trim() || "无",
+    p_request_id: requestId
+  });
+  if (error) {
+    if (error.code === "PGRST202") throw new Error("请先执行 0008 数据库更新，再标记已回访。");
+    throw new Error(`回访状态未确认：${error.message}。请重新核对后重试。`);
+  }
+  const result = Array.isArray(data) ? data[0] : data;
+  if (!result || result.id !== recordId || result.customer_id !== customerId || result.user_id !== userData.user.id
+    || !result.follow_up_at || Date.parse(result.follow_up_at) !== Date.parse(expectedDueAt)
+    || !result.follow_up_completed_at || !Number.isFinite(Date.parse(result.follow_up_completed_at))
+    || !result.follow_up_started_at || Date.parse(result.follow_up_started_at) !== Date.parse(startedAt)
+    || result.follow_up_summary !== (summary.trim() || "无") || result.follow_up_request_id !== requestId) {
+    throw new Error("服务器未返回有效回访状态，请重新核对后重试。");
+  }
+  return result as ServiceRecord;
 }
 
 export async function loadAppointmentsForDay(day: string): Promise<Appointment[]> {

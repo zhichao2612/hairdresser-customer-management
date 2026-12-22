@@ -24,6 +24,7 @@ describe("customer business calculations", () => {
     ], rules, null, now);
     expect(due).toHaveLength(1);
     expect(due[0].reasons).toEqual(["剪发已超过 60 天", `计划回访（${new Date(2026, 2, 31, 12).toLocaleDateString("zh-CN")}）`]);
+    expect(calculateDueReminders([customer], [{ ...record, follow_up_completed_at: now.toISOString() }], rules, null, now)[0].reasons).toEqual(["剪发已超过 60 天"]);
     expect(calculateDueReminders([customer], [record], rules, 60, now)[0].reasons).toEqual(["超过 60 天未到店"]);
     expect(calculateDueReminders([customer], [{ ...record, service_date: new Date(2026, 3, 1, 8).toISOString() }], rules, null, now)).toEqual([]);
     expect(calculateDueReminders([customer], [record], { ...rules, haircut: "89" }, null, now)[0].reasons).toEqual([`计划回访（${new Date(2026, 2, 31, 12).toLocaleDateString("zh-CN")}）`]);

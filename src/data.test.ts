@@ -45,7 +45,72 @@ vi.mock("./supabase", () => ({
   }
 }));
 
-import { applyLedgerTransaction, createGuestAppointment, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus } from "./data";
+import { applyLedgerTransaction, completeServiceFollowUp, createGuestAppointment, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
+
+describe("follow-up information", () => {
+  beforeEach(() => {
+    mocks.from.mockReset();
+    mocks.rpc.mockReset();
+    mocks.put.mockReset().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { onLine: true });
+  });
+
+  it("uses legacy reminder records only when the status column is missing", async () => {
+    const pages = [
+      { data: null, error: { code: "42703", message: "column follow_up_completed_at does not exist" } },
+      { data: [{ id: "a" }], error: null },
+      { data: [], error: null }
+    ];
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      gt: vi.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) =>
+        Promise.resolve(pages.shift()).then(resolve, reject)
+    };
+    mocks.from.mockReturnValue(query);
+    await expect(loadReminderRecordsWithStatus()).resolves.toEqual({ records: [{ id: "a" }], statusAvailable: false });
+    expect(query.select).toHaveBeenCalledTimes(3);
+
+    pages.push({ data: null, error: { code: "XX000", message: "network failure" } });
+    await expect(loadReminderRecordsWithStatus()).rejects.toThrow("network failure");
+  });
+
+  it("confirms the exact service, due date and account before accepting completion", async () => {
+    const due = "2026-03-01T12:00:00Z";
+    const start = "2026-03-02T11:00:00Z";
+    const result = { id: "record", customer_id: "customer", user_id: "test-user", follow_up_at: due, follow_up_completed_at: "2026-03-02T12:00:00Z", follow_up_started_at: start, follow_up_summary: "无", follow_up_request_id: "request" };
+    mocks.rpc.mockResolvedValueOnce({ data: [result], error: null })
+      .mockResolvedValueOnce({ data: [{ ...result, user_id: "other" }], error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: "PGRST202", message: "not found" } });
+    await expect(completeServiceFollowUp("customer", "record", due, start, " ", "request")).resolves.toMatchObject(result);
+    expect(mocks.rpc).toHaveBeenCalledWith("complete_service_follow_up", { p_service_record_id: "record", p_expected_follow_up_at: due, p_started_at: start, p_summary: "无", p_request_id: "request" });
+    await expect(completeServiceFollowUp("customer", "record", due, start, "", "request")).rejects.toThrow("服务器未返回有效回访状态");
+    await expect(completeServiceFollowUp("customer", "record", due, start, "", "request")).rejects.toThrow("0008");
+  });
+
+  it("guards member follow-up edits against a stale profile", async () => {
+    const input = {
+      full_name: "虚构顾客", wechat_name: null, wechat_note: null, phone: null, discount_percent: null,
+      notes: null, preference: null, important_note: null, follow_up_date: "2026-03-01", follow_up_note: "虚构备注"
+    };
+    const query = {
+      update: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      select: vi.fn().mockReturnThis(),
+      single: vi.fn().mockResolvedValueOnce({ data: { id: "customer" }, error: null })
+        .mockResolvedValueOnce({ data: null, error: { code: "PGRST116", message: "no rows" } })
+    };
+    mocks.from.mockReturnValue(query);
+    await expect(updateCustomer("customer", input, "version")).resolves.toMatchObject({ id: "customer" });
+    expect(query.eq).toHaveBeenCalledWith("user_id", "test-user");
+    expect(query.eq).toHaveBeenCalledWith("updated_at", "version");
+    expect(query.update).toHaveBeenCalledWith(input);
+    await expect(updateCustomer("customer", input, "version")).rejects.toThrow("已改变或无法访问");
+    await expect(updateCustomer("customer", input)).rejects.toThrow("重新读取顾客资料");
+  });
+});
 
 describe("appointment pagination", () => {
   beforeEach(() => {

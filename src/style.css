@@ -252,6 +252,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .invite-filter { margin: 18px 0 12px; display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 10px; color: #727a72; font-size: 10px; }
 .invite-filter select { min-height: 40px; padding: 0 10px; border: 1px solid #e5e9e4; border-radius: 10px; background: white; color: var(--ink); font-size: 11px; }
 .invite-list { margin-top: 12px; }
+.follow-up-action { margin: 6px 0 0 12px; font-size: 11px; }
 .reminder-settings { margin-top: 14px; padding: 15px; display: grid; gap: 11px; border: 1px solid #e9ece7; border-radius: 17px; background: white; }
 .reminder-settings h2 { margin: 0; font-size: 13px; }
 .reminder-settings p, .reminder-settings small { margin: 0; color: #8e958d; font-size: 9px; line-height: 1.55; }

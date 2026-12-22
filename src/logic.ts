@@ -19,7 +19,7 @@ export function calculateDueReminders(
   const currentTime = now.getTime();
   if (!Number.isFinite(currentTime)) throw new Error("提醒计算日期无效。");
   const latest = new Map<string, Partial<Record<ReminderCategory, number>>>();
-  const followUps = new Map<string, Set<string>>();
+  const followUps = new Map<string, { dates: Set<string>; records: ReminderServiceRecord[] }>();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 
   if (commandDays === null) {
@@ -42,19 +42,20 @@ export function calculateDueReminders(
       }
       latest.set(record.customer_id, customerDates);
 
-      if (followUpTime !== null) {
+      if (followUpTime !== null && record.follow_up_completed_at == null) {
         const date = new Date(followUpTime);
         const dueDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
         if (dueDate <= today) {
-          const dates = followUps.get(record.customer_id) ?? new Set<string>();
-          dates.add(date.toLocaleDateString("zh-CN"));
-          followUps.set(record.customer_id, dates);
+          const plans = followUps.get(record.customer_id) ?? { dates: new Set<string>(), records: [] };
+          plans.dates.add(date.toLocaleDateString("zh-CN"));
+          plans.records.push(record);
+          followUps.set(record.customer_id, plans);
         }
       }
     }
   }
 
-  const due: { customer: Customer; reasons: string[] }[] = [];
+  const due: { customer: Customer; reasons: string[]; followUpRecords: ReminderServiceRecord[] }[] = [];
   for (const customer of customers) {
     const reasons: string[] = [];
     if (commandDays !== null) {
@@ -74,9 +75,9 @@ export function calculateDueReminders(
           reasons.push(`${label}已超过 ${threshold} 天`);
         }
       }
-      for (const date of followUps.get(customer.id) ?? []) reasons.push(`计划回访（${date}）`);
+      for (const date of followUps.get(customer.id)?.dates ?? []) reasons.push(`计划回访（${date}）`);
     }
-    if (reasons.length) due.push({ customer, reasons });
+    if (reasons.length) due.push({ customer, reasons, followUpRecords: commandDays === null ? followUps.get(customer.id)?.records ?? [] : [] });
   }
   return due;
 }

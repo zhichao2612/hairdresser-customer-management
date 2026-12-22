@@ -25,6 +25,40 @@ export interface NewCustomer {
   important_note: string | null;
 }
 
+export interface ServiceRecord {
+  id: string;
+  user_id: string;
+  customer_id: string;
+  service_date: string;
+  services: string[];
+  notes: string | null;
+  hair_type: string | null;
+  hair_volume: string | null;
+  scalp_condition: string | null;
+  style_preferences: string | null;
+  perm_rod: string | null;
+  perm_product: string | null;
+  softening_minutes: number | null;
+  heat_minutes: number | null;
+  color_formula: string | null;
+  peroxide_strength: string | null;
+  treatment: string | null;
+  operation_notes: string | null;
+  result_feedback: string | null;
+  next_service_advice: string | null;
+  haircut_amount_cents: number;
+  perm_amount_cents: number;
+  color_amount_cents: number;
+  care_amount_cents: number;
+  other_amount_cents: number;
+  follow_up_at: string | null;
+  next_perm_at: string | null;
+  next_color_at: string | null;
+  created_at: string;
+}
+
+export type NewServiceRecord = Omit<ServiceRecord, "id" | "user_id" | "customer_id" | "created_at">;
+
 export type LedgerKind = "recharge" | "charge";
 export type PaymentMethod = "member_balance" | "cash" | "wechat" | "other" | "manual";
 

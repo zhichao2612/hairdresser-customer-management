@@ -22,9 +22,10 @@ npm run dev
 
 1. 在 Supabase 创建项目，选择免费计划，不启用付费升级。
 2. 在 SQL Editor 执行 `supabase/migrations/0001_initial_schema.sql`。
-3. 从项目设置取得 Project URL 和 anon/publishable key，写入 `.env.local` 的 `VITE_SUPABASE_URL` 与 `VITE_SUPABASE_ANON_KEY`。
-4. 在 Authentication → URL Configuration 的 Redirect URLs 中添加应用完整 HTTPS 地址（可使用 `https://你的当前预览域名/**`）。注册/重发验证邮件会显式回跳到当前应用地址；只添加自己控制且信任的域名。
-5. 重启应用并注册个人账号。不要把 `.env.local`、服务密钥或顾客资料提交到 GitHub。
+3. 再执行 `supabase/migrations/0002_service_record_amounts.sql`，为服务记录增加分类金额及后续计划字段。
+4. 从项目设置取得 Project URL 和 anon/publishable key，写入 `.env.local` 的 `VITE_SUPABASE_URL` 与 `VITE_SUPABASE_ANON_KEY`。
+5. 在 Authentication → URL Configuration 的 Redirect URLs 中添加应用完整 HTTPS 地址（可使用 `https://你的当前预览域名/**`）。注册/重发验证邮件会显式回跳到当前应用地址；只添加自己控制且信任的域名。
+6. 重启应用并注册个人账号。不要把 `.env.local`、服务密钥或顾客资料提交到 GitHub。
 
 项目 URL 和 public key 只保存在本机被 Git 忽略的 `.env.local`。用户报告在 Supabase 执行过数据库迁移，但当前运行环境无法通过 DNS 验证云端 API；云端 RLS、交易和离线缓存功能仍需验收后才能录入真实顾客资料。Supabase 免费额度及服务条款可能变化；项目不会自动开通付费服务。
 

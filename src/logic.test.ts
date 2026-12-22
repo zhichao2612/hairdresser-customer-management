@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calculateDiscountedCents, formatMoney, parseChargeCommand } from "./logic";
+import { calculateDiscountedCents, formatMoney, parseAmountToCents, parseChargeCommand } from "./logic";
 
 describe("customer business calculations", () => {
   it("calculates a discount without floating-point currency", () => {
@@ -7,6 +7,15 @@ describe("customer business calculations", () => {
     expect(formatMoney(76800)).toBe("¥768.00");
     expect(() => calculateDiscountedCents(-1, 60)).toThrow(RangeError);
     expect(() => calculateDiscountedCents(1000, 101)).toThrow(RangeError);
+  });
+
+  it("parses service amounts as integer cents and rejects invalid precision", () => {
+    expect(parseAmountToCents("1280")).toBe(128000);
+    expect(parseAmountToCents("12.3")).toBe(1230);
+    expect(parseAmountToCents("12.34")).toBe(1234);
+    expect(parseAmountToCents("12.345")).toBeNull();
+    expect(parseAmountToCents("-1")).toBeNull();
+    expect(parseAmountToCents("")).toBeNull();
   });
 
   it("parses a supported voice charge into a confirmation preview", () => {

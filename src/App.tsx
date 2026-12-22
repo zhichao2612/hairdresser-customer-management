@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { applyLedgerTransaction, createCustomer, getPendingLedgerTransaction, loadCustomers, updateCustomer } from "./data";
-import { formatMoney, parseChargeCommand } from "./logic";
+import { applyLedgerTransaction, createCustomer, createServiceRecord, getPendingLedgerTransaction, loadCustomers, loadServiceRecords, updateCustomer } from "./data";
+import { formatMoney, parseAmountToCents, parseChargeCommand } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
-import type { Customer, LedgerKind, NewCustomer, PaymentMethod, VoicePreview } from "./types";
+import type { Customer, LedgerKind, NewCustomer, NewServiceRecord, PaymentMethod, ServiceRecord, VoicePreview } from "./types";
 
 type Page = "home" | "customers" | "voice" | "appointments" | "settings";
 
@@ -15,9 +15,37 @@ const pageNames: Record<Page, string> = {
   settings: "我的"
 };
 
+const serviceAmountFields = [
+  { key: "haircut_amount_cents", label: "剪发金额" },
+  { key: "perm_amount_cents", label: "烫发金额" },
+  { key: "color_amount_cents", label: "染发金额" },
+  { key: "care_amount_cents", label: "护理金额" },
+  { key: "other_amount_cents", label: "其他金额" }
+] as const;
+type ServiceAmountKey = typeof serviceAmountFields[number]["key"];
+
 function daysSince(date: string | null): number | null {
   if (!date) return null;
   return Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 86400000));
+}
+
+function localDateInput(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function localDateTimeInput(date = new Date()): string {
+  const hour = String(date.getHours()).padStart(2, "0");
+  const minute = String(date.getMinutes()).padStart(2, "0");
+  return `${localDateInput(date)}T${hour}:${minute}`;
+}
+
+function localDateTime(value: string): string {
+  if (value.includes("T")) return new Date(value).toISOString();
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(year, month - 1, day, 12).toISOString();
 }
 
 function App() {
@@ -200,6 +228,15 @@ function App() {
             onEdit={() => setShowEditCustomer(true)}
             onRecharge={() => setTransactionKind("recharge")}
             onCharge={() => setTransactionKind("charge")}
+            onServiceSaved={(record) => {
+              const lastVisit = selected.last_visit_at && Date.parse(selected.last_visit_at) > Date.parse(record.service_date)
+                ? selected.last_visit_at
+                : record.service_date;
+              const updated = { ...selected, last_visit_at: lastVisit };
+              setSelected(updated);
+              setCustomers((current) => current.map((customer) => customer.id === updated.id ? updated : customer));
+              setToast("服务记录已保存");
+            }}
           />
         ) : (
           <>
@@ -430,15 +467,61 @@ function CustomersPage({ customers, search, onSearch, onSelect, readOnly, onAdd 
   );
 }
 
-function CustomerDetail({ customer, readOnly, onBack, onEdit, onRecharge, onCharge }: {
+function CustomerDetail({ customer, readOnly, onBack, onEdit, onRecharge, onCharge, onServiceSaved }: {
   customer: Customer;
   readOnly: boolean;
   onBack: () => void;
   onEdit: () => void;
   onRecharge: () => void;
   onCharge: () => void;
+  onServiceSaved: (record: ServiceRecord) => void;
 }) {
+  const [serviceRecords, setServiceRecords] = useState<ServiceRecord[]>([]);
+  const [serviceLoading, setServiceLoading] = useState(true);
+  const [serviceError, setServiceError] = useState("");
+  const [showServiceForm, setShowServiceForm] = useState(false);
   const visitDays = daysSince(customer.last_visit_at);
+  useEffect(() => {
+    let active = true;
+    if (readOnly) {
+      setServiceRecords([]);
+      setServiceLoading(false);
+      return () => { active = false; };
+    }
+    setServiceLoading(true);
+    setServiceError("");
+    void loadServiceRecords(customer.id).then((records) => {
+      if (active) setServiceRecords(records);
+    }).catch((reason: unknown) => {
+      if (active) setServiceError(reason instanceof Error ? reason.message : "读取服务记录失败。");
+    }).finally(() => {
+      if (active) setServiceLoading(false);
+    });
+    return () => { active = false; };
+  }, [customer.id, readOnly]);
+
+  async function saveServiceRecord(input: NewServiceRecord) {
+    try {
+      const record = await createServiceRecord(customer.id, input);
+      setServiceRecords((current) => [record, ...current].sort((a, b) => b.service_date.localeCompare(a.service_date)));
+      setShowServiceForm(false);
+      setServiceError("");
+      onServiceSaved(record);
+    } catch (reason) {
+      setServiceError(reason instanceof Error ? reason.message : "保存服务记录失败。");
+      throw reason;
+    }
+  }
+
+  const categoryTotals = serviceRecords.reduce((totals, record) => ({
+    haircut: totals.haircut + record.haircut_amount_cents,
+    perm: totals.perm + record.perm_amount_cents,
+    color: totals.color + record.color_amount_cents,
+    care: totals.care + record.care_amount_cents,
+    other: totals.other + record.other_amount_cents
+  }), { haircut: 0, perm: 0, color: 0, care: 0, other: 0 });
+  const recordedTotal = Object.values(categoryTotals).reduce((total, amount) => total + amount, 0);
+
   return (
     <section className="page-section detail-page">
       <button className="back-button" onClick={onBack}>‹　顾客列表</button>
@@ -469,7 +552,64 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onRecharge, onChar
         {customer.important_note && <div className="important-note"><b>重点注意</b><p>{customer.important_note}</p></div>}
         {customer.notes && <div className="note-block"><span>备注</span><p>{customer.notes}</p></div>}
       </div>
-      <div className="coming-card compact-coming"><span className="coming-icon">◷</span><div><strong>服务记录和完整流水</strong><p>账本记录查询与发型技术档案正在接入。</p></div></div>
+      <section className="service-history">
+        <div className="section-heading">
+          <div><h2>服务记录</h2><p>从开始记录之日起逐步累计</p></div>
+          <button className="primary-button add-button" disabled={readOnly} onClick={() => setShowServiceForm(true)}>＋ 记录本次</button>
+        </div>
+        {readOnly && <div className="notice neutral-notice">连接并完成数据库更新后，可开始记录服务；演示模式不会保存资料。</div>}
+        {serviceError && <div className="notice error-notice" role="alert">{serviceError}<button onClick={() => setServiceError("")}>知道了</button></div>}
+        {!readOnly && serviceLoading && <div className="loading-line">正在读取服务记录…</div>}
+        {!readOnly && !serviceLoading && serviceRecords.length > 0 && (
+          <div className="service-summary">
+            <div className="service-summary-total"><span>已记录 {serviceRecords.length} 次 · 服务金额合计</span><strong>{formatMoney(recordedTotal)}</strong></div>
+            <div className="service-category-grid">
+              {[
+                ["剪发", categoryTotals.haircut],
+                ["烫发", categoryTotals.perm],
+                ["染发", categoryTotals.color],
+                ["护理", categoryTotals.care],
+                ["其他", categoryTotals.other]
+              ].map(([label, amount]) => <div key={label}><span>{label}</span><strong>{formatMoney(Number(amount))}</strong></div>)}
+            </div>
+          </div>
+        )}
+        {!readOnly && !serviceLoading && !serviceRecords.length && !serviceError && (
+          <EmptyState title="还没有服务记录" detail="从今天开始记录，每次到店的服务和金额会逐渐形成统计。" />
+        )}
+        <div className="service-record-stack">
+          {serviceRecords.map((record) => {
+            const amount = record.haircut_amount_cents + record.perm_amount_cents + record.color_amount_cents + record.care_amount_cents + record.other_amount_cents;
+            return (
+              <article className="service-record-card" key={record.id}>
+                <div className="service-record-heading"><div><strong>{new Date(record.service_date).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</strong><small>{record.services.join("、") || "服务记录"}</small></div><b>{formatMoney(amount)}</b></div>
+                <div className="service-record-categories">{[
+                  ["剪发", record.haircut_amount_cents],
+                  ["烫发", record.perm_amount_cents],
+                  ["染发", record.color_amount_cents],
+                  ["护理", record.care_amount_cents],
+                  ["其他", record.other_amount_cents]
+                ].filter(([, value]) => Number(value) > 0).map(([label, value]) => <span key={label}>{label} {formatMoney(Number(value))}</span>)}</div>
+                {record.color_formula && <p><b>染发配方：</b>{record.color_formula}</p>}
+                {record.perm_product && <p><b>烫发药水：</b>{record.perm_product}{record.perm_rod ? ` · ${record.perm_rod}` : ""}</p>}
+                {(record.hair_type || record.hair_volume || record.scalp_condition) && <p><b>发质记录：</b>{[record.hair_type, record.hair_volume, record.scalp_condition].filter(Boolean).join(" · ")}</p>}
+                {record.style_preferences && <p><b>发型方案：</b>{record.style_preferences}</p>}
+                {(record.peroxide_strength || record.treatment) && <p><b>染护记录：</b>{[record.peroxide_strength, record.treatment].filter(Boolean).join(" · ")}</p>}
+                {record.operation_notes && <p><b>操作记录：</b>{record.operation_notes}</p>}
+                {record.result_feedback && <p><b>顾客反馈：</b>{record.result_feedback}</p>}
+                {record.notes && <p>{record.notes}</p>}
+                {record.next_service_advice && <p className="service-next-advice"><b>后续建议：</b>{record.next_service_advice}</p>}
+                {(record.follow_up_at || record.next_perm_at || record.next_color_at) && <small className="service-plan-dates">
+                  {record.follow_up_at && `回访 ${new Date(record.follow_up_at).toLocaleDateString("zh-CN")} `}
+                  {record.next_perm_at && `下次烫发建议 ${new Date(record.next_perm_at).toLocaleDateString("zh-CN")} `}
+                  {record.next_color_at && `下次染发建议 ${new Date(record.next_color_at).toLocaleDateString("zh-CN")}`}
+                </small>}
+              </article>
+            );
+          })}
+        </div>
+      </section>
+      {showServiceForm && <ServiceRecordForm customer={customer} onClose={() => setShowServiceForm(false)} onSave={saveServiceRecord} />}
     </section>
   );
 }
@@ -574,6 +714,133 @@ function CustomerForm({ initialCustomer, onClose, onSave }: {
         <label>重要注意事项<textarea value={importantNote} onChange={(event) => setImportantNote(event.target.value)} rows={2} placeholder="选填" /></label>
         <p className="security-caption">此处只修改顾客资料，不会更改会员余额或消费流水。</p>
         <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy}>{busy ? "保存中…" : initialCustomer ? "保存修改" : "保存顾客"}</button></div>
+      </form>
+    </Modal>
+  );
+}
+
+function ServiceRecordForm({ customer, onClose, onSave }: {
+  customer: Customer;
+  onClose: () => void;
+  onSave: (input: NewServiceRecord) => Promise<void>;
+}) {
+  const [serviceDate, setServiceDate] = useState(localDateTimeInput());
+  const [serviceName, setServiceName] = useState("");
+  const [amounts, setAmounts] = useState<Record<ServiceAmountKey, string>>({
+    haircut_amount_cents: "",
+    perm_amount_cents: "",
+    color_amount_cents: "",
+    care_amount_cents: "",
+    other_amount_cents: ""
+  });
+  const [hairType, setHairType] = useState("");
+  const [hairVolume, setHairVolume] = useState("");
+  const [scalpCondition, setScalpCondition] = useState("");
+  const [stylePreferences, setStylePreferences] = useState("");
+  const [permProduct, setPermProduct] = useState("");
+  const [permRod, setPermRod] = useState("");
+  const [softeningMinutes, setSofteningMinutes] = useState("");
+  const [heatMinutes, setHeatMinutes] = useState("");
+  const [colorFormula, setColorFormula] = useState("");
+  const [peroxideStrength, setPeroxideStrength] = useState("");
+  const [treatment, setTreatment] = useState("");
+  const [operationNotes, setOperationNotes] = useState("");
+  const [resultFeedback, setResultFeedback] = useState("");
+  const [notes, setNotes] = useState("");
+  const [nextAdvice, setNextAdvice] = useState("");
+  const [followUpDate, setFollowUpDate] = useState("");
+  const [nextPermDate, setNextPermDate] = useState("");
+  const [nextColorDate, setNextColorDate] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    const haircutAmount = amounts.haircut_amount_cents.trim() ? parseAmountToCents(amounts.haircut_amount_cents) : 0;
+    const permAmount = amounts.perm_amount_cents.trim() ? parseAmountToCents(amounts.perm_amount_cents) : 0;
+    const colorAmount = amounts.color_amount_cents.trim() ? parseAmountToCents(amounts.color_amount_cents) : 0;
+    const careAmount = amounts.care_amount_cents.trim() ? parseAmountToCents(amounts.care_amount_cents) : 0;
+    const otherAmount = amounts.other_amount_cents.trim() ? parseAmountToCents(amounts.other_amount_cents) : 0;
+    if ([haircutAmount, permAmount, colorAmount, careAmount, otherAmount].some((amount) => amount === null)) {
+      setError("金额请填写为非负数，最多保留两位小数。");
+      return;
+    }
+    if (![haircutAmount, permAmount, colorAmount, careAmount, otherAmount].some((amount) => Number(amount) > 0) && !serviceName.trim()) {
+      setError("请填写服务项目名称，或至少填写一个项目金额。");
+      return;
+    }
+    setBusy(true);
+    try {
+      await onSave({
+        service_date: localDateTime(serviceDate),
+        services: serviceName.trim() ? [serviceName.trim()] : [],
+        notes: notes.trim() || null,
+        hair_type: hairType.trim() || null,
+        hair_volume: hairVolume.trim() || null,
+        scalp_condition: scalpCondition.trim() || null,
+        style_preferences: stylePreferences.trim() || null,
+        perm_rod: permRod.trim() || null,
+        perm_product: permProduct.trim() || null,
+        softening_minutes: softeningMinutes ? Number(softeningMinutes) : null,
+        heat_minutes: heatMinutes ? Number(heatMinutes) : null,
+        color_formula: colorFormula.trim() || null,
+        peroxide_strength: peroxideStrength.trim() || null,
+        treatment: treatment.trim() || null,
+        operation_notes: operationNotes.trim() || null,
+        result_feedback: resultFeedback.trim() || null,
+        next_service_advice: nextAdvice.trim() || null,
+        haircut_amount_cents: haircutAmount ?? 0,
+        perm_amount_cents: permAmount ?? 0,
+        color_amount_cents: colorAmount ?? 0,
+        care_amount_cents: careAmount ?? 0,
+        other_amount_cents: otherAmount ?? 0,
+        follow_up_at: followUpDate ? localDateTime(followUpDate) : null,
+        next_perm_at: nextPermDate ? localDateTime(nextPermDate) : null,
+        next_color_at: nextColorDate ? localDateTime(nextColorDate) : null
+      });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "保存服务记录失败。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`记录服务 · ${customer.full_name}`} onClose={onClose}>
+      <form className="stack-form service-form" onSubmit={(event) => void submit(event)}>
+        {error && <div className="notice error-notice" role="alert">{error}</div>}
+        <label>到店时间<input type="datetime-local" required value={serviceDate} onChange={(event) => setServiceDate(event.target.value)} /></label>
+        <label>本次服务项目<input value={serviceName} onChange={(event) => setServiceName(event.target.value)} placeholder="例如：剪发、烫发、补染" /></label>
+        <div className="service-amount-grid">
+          {serviceAmountFields.map(({ key, label }) => (
+            <label key={key}>{label}（元）<input type="number" inputMode="decimal" min="0" step="0.01" value={amounts[key]} onChange={(event) => setAmounts((current) => ({ ...current, [key]: event.target.value }))} placeholder="选填" /></label>
+          ))}
+        </div>
+        <div className="service-form-section"><strong>发质与方案</strong>
+          <label>发质<input value={hairType} onChange={(event) => setHairType(event.target.value)} placeholder="选填" /></label>
+          <label>发量<input value={hairVolume} onChange={(event) => setHairVolume(event.target.value)} placeholder="选填" /></label>
+          <label>头皮情况<input value={scalpCondition} onChange={(event) => setScalpCondition(event.target.value)} placeholder="选填" /></label>
+          <label>发型偏好或方案<textarea value={stylePreferences} onChange={(event) => setStylePreferences(event.target.value)} rows={2} placeholder="选填" /></label>
+        </div>
+        <div className="service-form-section"><strong>技术记录</strong>
+          <label>烫发药水<input value={permProduct} onChange={(event) => setPermProduct(event.target.value)} placeholder="选填" /></label>
+          <label>杠子或操作方式<input value={permRod} onChange={(event) => setPermRod(event.target.value)} placeholder="选填" /></label>
+          <label>软化时间（分钟）<input type="number" min="0" step="1" value={softeningMinutes} onChange={(event) => setSofteningMinutes(event.target.value)} placeholder="选填" /></label>
+          <label>加热时间（分钟）<input type="number" min="0" step="1" value={heatMinutes} onChange={(event) => setHeatMinutes(event.target.value)} placeholder="选填" /></label>
+          <label>染发配方<input value={colorFormula} onChange={(event) => setColorFormula(event.target.value)} placeholder="选填" /></label>
+          <label>双氧浓度<input value={peroxideStrength} onChange={(event) => setPeroxideStrength(event.target.value)} placeholder="选填" /></label>
+          <label>护理项目<input value={treatment} onChange={(event) => setTreatment(event.target.value)} placeholder="选填" /></label>
+          <label>操作记录<textarea value={operationNotes} onChange={(event) => setOperationNotes(event.target.value)} rows={2} placeholder="选填" /></label>
+        </div>
+        <label>顾客反馈<textarea value={resultFeedback} onChange={(event) => setResultFeedback(event.target.value)} rows={2} placeholder="选填" /></label>
+        <label>注意事项和备注<textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={2} placeholder="选填" /></label>
+        <label>后续服务建议<textarea value={nextAdvice} onChange={(event) => setNextAdvice(event.target.value)} rows={2} placeholder="例如：建议 6 周后补色" /></label>
+        <label>建议回访日期<input type="date" value={followUpDate} onChange={(event) => setFollowUpDate(event.target.value)} /></label>
+        <label>下次建议烫发日期<input type="date" value={nextPermDate} onChange={(event) => setNextPermDate(event.target.value)} /></label>
+        <label>下次建议染发日期<input type="date" value={nextColorDate} onChange={(event) => setNextColorDate(event.target.value)} /></label>
+        <p className="security-caption">金额用于服务记录和后续统计，不会自动扣会员余额；扣卡仍需使用独立消费记账。回访日期目前只保存计划，不会自动提醒。照片/视频记录后续加入。</p>
+        <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy}>{busy ? "保存中…" : "保存服务记录"}</button></div>
       </form>
     </Modal>
   );

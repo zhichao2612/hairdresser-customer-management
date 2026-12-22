@@ -21,6 +21,13 @@ export function formatMoney(cents: number): string {
   }).format(cents / 100);
 }
 
+export function parseAmountToCents(value: string): number | null {
+  const normalized = value.trim();
+  if (!/^(?:\d+)(?:\.\d{1,2})?$/.test(normalized)) return null;
+  const cents = Math.round(Number(normalized) * 100);
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
 export function calculateDiscountedCents(originalCents: number, discountPercent: number): number {
   if (!Number.isSafeInteger(originalCents) || originalCents < 0) {
     throw new RangeError("金额必须是非负整数分");

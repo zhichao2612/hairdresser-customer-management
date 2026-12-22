@@ -1,6 +1,6 @@
 import { customerCache, type CachedCustomer, type PendingTransaction } from "./db";
 import { supabase } from "./supabase";
-import type { Customer, LedgerKind, NewCustomer, PaymentMethod } from "./types";
+import type { Customer, LedgerKind, NewCustomer, NewServiceRecord, PaymentMethod, ServiceRecord } from "./types";
 
 export const demoCustomers: Customer[] = [
   {
@@ -118,6 +118,32 @@ export async function updateCustomer(customerId: string, input: NewCustomer): Pr
     cache_key: `${userData.user.id}:${customer.id}`
   });
   return customer;
+}
+
+export async function loadServiceRecords(customerId: string): Promise<ServiceRecord[]> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网后才能读取服务记录。");
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const { data, error } = await supabase
+    .from("service_records")
+    .select("*")
+    .eq("customer_id", customerId)
+    .order("service_date", { ascending: false });
+  if (error) throw new Error(error.message);
+  return data as ServiceRecord[];
+}
+
+export async function createServiceRecord(customerId: string, input: NewServiceRecord): Promise<ServiceRecord> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网后才能保存服务记录。");
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const { data, error } = await supabase
+    .from("service_records")
+    .insert({ ...input, customer_id: customerId, user_id: userData.user.id })
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+  return data as ServiceRecord;
 }
 
 export async function getPendingLedgerTransaction(customerId: string): Promise<PendingTransaction | undefined> {

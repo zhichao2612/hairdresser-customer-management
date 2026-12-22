@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import type { PendingTransaction } from "./db";
-import { applyLedgerTransaction, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getPendingLedgerTransaction, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
+import { applyLedgerTransaction, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, uploadCustomerMedia, type CustomerMedia } from "./data";
 import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { Appointment, AppointmentStatus, Customer, LedgerKind, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
@@ -1447,6 +1447,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
         {customer.important_note && <div className="important-note"><b>重点注意</b><p>{customer.important_note}</p></div>}
         {customer.notes && <div className="note-block"><span>备注</span><p>{customer.notes}</p></div>}
       </div>
+      <CustomerMediaSection customerId={customer.id} readOnly={readOnly} />
       {!isGuest && <section className="service-history">
         <div className="section-heading"><div><h2>会员卡扣款统计</h2><p>仅统计系统中已记账的会员卡扣款</p></div></div>
         {readOnly && <p className="muted">联网后可查看已记录的会员卡扣款。</p>}
@@ -1558,6 +1559,84 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
       {showServiceForm && <ServiceRecordForm customer={customer} onClose={() => setShowServiceForm(false)} onSave={saveServiceRecord} />}
     </section>
   );
+}
+
+function CustomerMediaSection({ customerId, readOnly }: { customerId: string; readOnly: boolean }) {
+  const [items, setItems] = useState<CustomerMedia[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [date, setDate] = useState(localDateInput());
+  const [preview, setPreview] = useState<{ item: CustomerMedia; url: string } | null>(null);
+  const [inputKey, setInputKey] = useState(0);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      setItems(await listCustomerMedia(customerId));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "读取媒体失败。");
+    } finally {
+      setLoading(false);
+    }
+  }, [customerId]);
+
+  useEffect(() => {
+    if (!readOnly) void refresh();
+  }, [readOnly, refresh]);
+
+  async function upload(event: FormEvent) {
+    event.preventDefault();
+    if (!file || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await uploadCustomerMedia(customerId, file, date, crypto.randomUUID());
+      setFile(null);
+      setInputKey((key) => key + 1);
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "上传失败，请核对后重试。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function open(item: CustomerMedia) {
+    setError("");
+    setPreview(null);
+    try {
+      setPreview({ item, url: await getCustomerMediaUrl(customerId, item) });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "无法打开媒体。");
+    }
+  }
+
+  return <section className="service-history">
+    <div className="section-heading"><div><h2>照片与视频</h2><p>按顾客和服务日期归档 · 仅在线查看</p></div></div>
+    <p className="settings-note">文件上传至私有云存储，单个文件不超过 50 MB。免费容量有限；请先取得顾客同意，并留意套餐用量。媒体备份尚未完成。</p>
+    {readOnly ? <p className="muted">联网后可查看照片和视频。</p> : <>
+      <form className="stack-form media-form" onSubmit={(event) => void upload(event)}>
+        <label>服务日期<input type="date" required value={date} onChange={(event) => setDate(event.target.value)} disabled={busy} /></label>
+        <label>选择照片或视频<input key={inputKey} type="file" accept="image/*,video/*" onChange={(event) => setFile(event.target.files?.[0] ?? null)} disabled={busy} /></label>
+        <button className="primary-button" disabled={!file || busy}>{busy ? "正在上传…" : "确认上传"}</button>
+      </form>
+      <button className="text-button" disabled={loading || busy} onClick={() => void refresh()}>刷新媒体列表</button>
+      {error && <div className="notice error-notice" role="alert">{error}</div>}
+      {loading && <div className="loading-line">正在读取照片和视频…</div>}
+      {!loading && !error && !items.length && <p className="settings-note">暂无照片或视频。</p>}
+      {items.map((item) => <button className="media-item" key={item.name} onClick={() => void open(item)}>
+        {item.name.slice(0, 10)} · {item.kind === "image" ? "照片" : "视频"} · 尾号 {item.name.slice(-6)} <span>查看 ›</span>
+      </button>)}
+      {preview && <div className="media-preview">
+        <p className="settings-note">{preview.item.name.slice(0, 10)} · 私有访问链接有效 5 分钟，过期后请重新查看。</p>
+        {preview.item.kind === "image" ? <img src={preview.url} alt="顾客服务照片" /> : <video src={preview.url} controls playsInline />}
+        <button className="text-button" onClick={() => setPreview(null)}>关闭预览</button>
+      </div>}
+    </>}
+  </section>;
 }
 
 function VoicePage({ text, preview, attempted, onText, onParse, onConfirm }: {

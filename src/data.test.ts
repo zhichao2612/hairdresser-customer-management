@@ -7,7 +7,10 @@ const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   bulkPut: vi.fn(),
   put: vi.fn(),
-  cachedCustomers: vi.fn()
+  cachedCustomers: vi.fn(),
+  list: vi.fn(),
+  upload: vi.fn(),
+  createSignedUrl: vi.fn()
 }));
 
 vi.mock("./db", () => ({
@@ -38,11 +41,55 @@ vi.mock("./supabase", () => ({
       getSession: async () => ({ data: { session: { user: { id: "test-user" } } }, error: null })
     },
     rpc: mocks.rpc,
-    from: mocks.from
+    from: mocks.from,
+    storage: { from: () => ({ list: mocks.list, upload: mocks.upload, createSignedUrl: mocks.createSignedUrl }) }
   }
 }));
 
-import { applyLedgerTransaction, createGuestAppointment, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus } from "./data";
+import { applyLedgerTransaction, createGuestAppointment, getCustomerMediaUrl, listCustomerMedia, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, uploadCustomerMedia } from "./data";
+
+describe("private customer media", () => {
+  beforeEach(() => {
+    mocks.list.mockReset();
+    mocks.upload.mockReset();
+    mocks.createSignedUrl.mockReset();
+    vi.stubGlobal("navigator", { onLine: true });
+  });
+
+  it("uses the current account and customer path and disallows unsupported files", async () => {
+    const image = new File(["fictional"], "photo.png", { type: "image/png" });
+    mocks.upload.mockResolvedValue({ error: null });
+    await uploadCustomerMedia("customer", image, "2026-01-02", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    expect(mocks.upload).toHaveBeenCalledWith(
+      "test-user/customer/2026-01-02_image_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      image, { contentType: "image/png", upsert: false }
+    );
+    await expect(uploadCustomerMedia("customer", new File(["x"], "file.txt", { type: "text/plain" }), "2026-01-02", "id"))
+      .rejects.toThrow("照片或视频");
+    expect(mocks.upload).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns no partial list on a failed later page", async () => {
+    const page = Array.from({ length: 100 }, (_, i) => ({
+      id: String(i), name: `2026-01-02_image_${i.toString(16).padStart(8, "0")}-aaaa-aaaa-aaaa-aaaaaaaaaaaa`, created_at: "2026-01-02"
+    }));
+    mocks.list.mockResolvedValueOnce({ data: page, error: null }).mockResolvedValueOnce({ data: null, error: { message: "network" } });
+    await expect(listCustomerMedia("customer")).rejects.toThrow("network");
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+  });
+
+  it("explains an unconfigured storage bucket", async () => {
+    mocks.list.mockResolvedValue({ data: null, error: { message: "Bucket not found" } });
+    await expect(listCustomerMedia("customer")).rejects.toThrow("0006_customer_media.sql");
+  });
+
+  it("uses a short-lived signed URL for private media", async () => {
+    mocks.createSignedUrl.mockResolvedValue({ data: { signedUrl: "https://example.test/fictional" }, error: null });
+    const media = { name: "2026-01-02_video_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", kind: "video" as const };
+    await expect(getCustomerMediaUrl("customer", media)).resolves.toBe("https://example.test/fictional");
+    expect(mocks.createSignedUrl).toHaveBeenCalledWith(`test-user/customer/${media.name}`, 300);
+  });
+});
 
 describe("non-member appointment creation", () => {
   const input = {

@@ -1029,6 +1029,7 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
   const [statusAvailable, setStatusAvailable] = useState(false);
   const [now, setNow] = useState(() => new Date());
   const [followUpToComplete, setFollowUpToComplete] = useState<ReminderServiceRecord | null>(null);
+  const [messageCustomer, setMessageCustomer] = useState<Customer | null>(null);
 
   useEffect(() => {
     const refresh = () => setNow(new Date());
@@ -1108,6 +1109,7 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
                 <span className="customer-meta"><strong>{customer.customer_type === "non_member" ? "非会员" : customer.discount_percent === null ? "原价" : `${customer.discount_percent / 10}折`}</strong><small>{customer.last_visit_at ? `${daysSince(customer.last_visit_at)} 天前到店` : "暂无到店记录"}</small></span>
                 <span className="chevron">›</span>
               </button>
+              <button className="secondary-button follow-up-action" onClick={() => setMessageCustomer(customer)}>编辑回访话术</button>
               {statusAvailable && followUpRecords.map((record) => <button className="secondary-button follow-up-action" key={record.id} onClick={() => setFollowUpToComplete(record)}>
                 待回访 · {record.follow_up_at && new Date(record.follow_up_at).toLocaleDateString("zh-CN")}
               </button>)}
@@ -1118,6 +1120,7 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
       )}
       {!readOnly && !loadingRecords && !error && !statusAvailable && commandDays === null && <p className="settings-note">数据库尚未更新回访状态；过期计划会继续显示，联系前请核对是否已回访。</p>}
       {!readOnly && commandDays === null && <p className="settings-note">点击待回访可填写总结并确认完成；本页面不会自动发送消息。</p>}
+      {messageCustomer && <FollowUpMessageDialog customer={messageCustomer} onClose={() => setMessageCustomer(null)} />}
       {followUpToComplete && <FollowUpDialog record={followUpToComplete} onClose={() => setFollowUpToComplete(null)} onCompleted={(updated) => {
         setRecords((current) => current.map((record) => record.id === updated.id ? { ...record, follow_up_completed_at: updated.follow_up_completed_at } : record));
         setFollowUpToComplete(null);
@@ -1365,6 +1368,49 @@ function AppointmentForm({ customers, initialCustomerId, initialDay, onClose, on
       </form>
     </Modal>
   );
+}
+
+function FollowUpMessageDialog({ customer, onClose }: { customer: Customer; onClose: () => void }) {
+  const [message, setMessage] = useState(() => `${customer.full_name}，你好！最近发型打理得怎么样？有任何问题或需要，欢迎随时联系我。`);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+
+  async function copyMessage() {
+    if (busy || !message.trim()) return;
+    setStatus("");
+    setError("");
+    if (!navigator.clipboard?.writeText) {
+      setError("当前浏览器不支持自动复制，请长按文字手动复制。");
+      return;
+    }
+    setBusy(true);
+    try {
+      await navigator.clipboard.writeText(message);
+      setStatus("已复制到剪贴板，请自行决定是否发送。");
+    } catch {
+      setError("复制失败，请检查浏览器权限，或长按文字手动复制。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Modal title="编辑回访话术" onClose={() => { if (!busy) onClose(); }}>
+    <div className="stack-form">
+      <label>话术内容<textarea rows={5} value={message} disabled={busy} onChange={(event) => {
+        setMessage(event.target.value);
+        setStatus("");
+        setError("");
+      }} /></label>
+      <p className="security-caption">文字仅作草稿，关闭后不保存；复制会写入设备剪贴板，不会自动发送或标记回访完成。</p>
+      {status && <p className="inline-message" role="status">{status}</p>}
+      {error && <div className="notice error-notice" role="alert">{error}</div>}
+      <div className="form-actions">
+        <button type="button" className="secondary-button" disabled={busy} onClick={onClose}>关闭</button>
+        <button type="button" className="primary-button" disabled={busy || !message.trim()} onClick={() => void copyMessage()}>{busy ? "正在复制…" : "复制文字"}</button>
+      </div>
+    </div>
+  </Modal>;
 }
 
 function FollowUpDialog({ record, onClose, onCompleted }: {

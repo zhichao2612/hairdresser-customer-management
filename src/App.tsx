@@ -264,18 +264,41 @@ function AuthScreen() {
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmationPending, setConfirmationPending] = useState(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!supabase) return;
     setBusy(true);
     setMessage("");
+    setConfirmationPending(false);
     const result = mode === "login"
       ? await supabase.auth.signInWithPassword({ email, password })
-      : await supabase.auth.signUp({ email, password });
+      : await supabase.auth.signUp({
+        email,
+        password,
+        options: { emailRedirectTo: window.location.origin }
+      });
     setBusy(false);
     if (result.error) setMessage(result.error.message);
-    else if (mode === "signup" && !result.data.session) setMessage("注册已提交，请按 Supabase 设置完成邮箱验证后登录。");
+    else if (mode === "signup" && !result.data.session) {
+      setConfirmationPending(true);
+      setMessage("验证邮件已发送。请使用最新邮件中的链接；链接会返回当前应用。");
+    }
+  }
+
+  async function resendConfirmation() {
+    if (!supabase || !email.trim()) return;
+    setBusy(true);
+    setMessage("");
+    const result = await supabase.auth.resend({
+      type: "signup",
+      email: email.trim(),
+      options: { emailRedirectTo: window.location.origin }
+    });
+    setBusy(false);
+    if (result.error) setMessage(result.error.message);
+    else setMessage("已重新发送验证邮件，请打开最新一封邮件。");
   }
 
   return (
@@ -291,7 +314,8 @@ function AuthScreen() {
           {message && <div className="inline-message" role="status">{message}</div>}
           <button className="primary-button wide-button" disabled={busy}>{busy ? "请稍候…" : mode === "login" ? "登录" : "创建账号"}</button>
         </form>
-        <button className="text-button centered" onClick={() => { setMode(mode === "login" ? "signup" : "login"); setMessage(""); }}>
+        {mode === "signup" && confirmationPending && <button className="text-button centered" disabled={busy || !email.trim()} onClick={() => void resendConfirmation()}>{busy ? "正在发送…" : "没有收到邮件？重新发送验证邮件"}</button>}
+        <button className="text-button centered" onClick={() => { setMode(mode === "login" ? "signup" : "login"); setMessage(""); setConfirmationPending(false); }}>
           {mode === "login" ? "首次使用？创建个人账号" : "已有账号？返回登录"}
         </button>
       </div>

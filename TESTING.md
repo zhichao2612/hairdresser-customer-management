@@ -27,6 +27,7 @@ npm run build
 - 虚构语音输入“林小满今天烫发1280元，六折，会员卡扣款”正确预览 ¥768.00；预览不执行扣款。
 - 演示模式下充值/消费按钮禁用，避免误把演示资料当真实账本。
 - Supabase 项目已配置，用户报告执行迁移；当前 DNS 环境无法解析 Supabase 域名，RLS、RPC、跨设备同步、真实余额和自动化幂等并发尚未实测。
+- 注册邮件曾回跳 `localhost`；已让注册和重发确认邮件使用当前应用 origin。Supabase Redirect URLs 仍需允许实际 HTTPS 预览地址，端到端邮箱回跳尚未验证。
 - iPhone Safari 键盘听写、主屏幕安装、Service Worker 离线缓存尚未真机测试。
 - SQL 迁移尚未在 Supabase 项目执行，不能据此认定云端安全策略已通过。
 

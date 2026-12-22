@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
+import { decryptTextBackup, encryptTextBackup, validateTextBackup, type BackupSummary } from "./backup";
 import type { PendingTransaction } from "./db";
-import { applyLedgerTransaction, completeServiceFollowUp, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadMonthlyRecharges, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
+import { applyLedgerTransaction, completeServiceFollowUp, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, exportTextBackup, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadMonthlyRecharges, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
 import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, reminderCategories, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeMonthlyRecharges, summarizeServiceCategories, summarizeServiceVisits, type ReminderCategory, type ReminderRules } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { Appointment, AppointmentStatus, Customer, FollowUpHistory, LedgerKind, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
@@ -1963,6 +1964,79 @@ function VoicePage({ text, preview, attempted, onText, onParse, onConfirm }: {
   );
 }
 
+function BackupSection({ configured }: { configured: boolean }) {
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [verificationPassword, setVerificationPassword] = useState("");
+  const [download, setDownload] = useState<{ url: string; name: string } | null>(null);
+  const [summary, setSummary] = useState<BackupSummary | null>(null);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => () => { if (download) URL.revokeObjectURL(download.url); }, [download]);
+
+  async function prepareBackup() {
+    setError("");
+    setMessage("");
+    setDownload(null);
+    setSummary(null);
+    if (password.length < 12) { setError("备份密码至少需要 12 个字符。"); return; }
+    if (password !== confirmation) { setError("两次输入的备份密码不一致。"); return; }
+    setBusy(true);
+    try {
+      const backup = await exportTextBackup();
+      const encrypted = await encryptTextBackup(backup, password);
+      setSummary(validateTextBackup(backup).summary);
+      setDownload({ url: URL.createObjectURL(new Blob([encrypted], { type: "application/json" })), name: `customer-text-backup-${localDateInput()}.json` });
+      setPassword("");
+      setConfirmation("");
+      setMessage("备份已准备好，请点击下方链接下载并妥善保存。");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "准备备份失败。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyBackup() {
+    setError("");
+    setMessage("");
+    setSummary(null);
+    if (!file) { setError("请先选择已下载的备份文件。"); return; }
+    setBusy(true);
+    try {
+      const result = await decryptTextBackup(await file.text(), verificationPassword);
+      setSummary(result.summary);
+      setVerificationPassword("");
+      setMessage("文件可解密且基本数据关联已检查；这不代表已完成数据库恢复。");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "验证备份失败。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="reminder-settings">
+    <h2>文字资料加密备份</h2>
+    <p>包含顾客、账本、服务、预约及回访文字记录，不包含照片、视频、本机提醒设置或未确认交易。恢复功能尚未开放。</p>
+    <p>请另存到安全位置并记住密码；密码丢失无法解密。正式使用前仍需完成恢复与云端安全验收。</p>
+    <label>设置备份密码<input type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+    <label>再次输入备份密码<input type="password" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+    <button className="secondary-button" disabled={!configured || busy} onClick={() => void prepareBackup()}>准备加密备份</button>
+    {download && <p><a href={download.url} download={download.name}>下载加密备份文件</a></p>}
+    <h3>验证已下载的备份</h3>
+    <label>选择备份文件<input type="file" accept=".json,application/json" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
+    <label>备份密码<input type="password" autoComplete="off" value={verificationPassword} onChange={(event) => setVerificationPassword(event.target.value)} /></label>
+    <button className="secondary-button" disabled={busy} onClick={() => void verifyBackup()}>验证文件</button>
+    {error && <div className="notice error-notice" role="alert">{error}</div>}
+    {message && <p role="status">{message}</p>}
+    {summary && <p>备份时间：{new Date(summary.exportedAt).toLocaleString("zh-CN")}；顾客 {summary.counts.customers} 条，流水 {summary.counts.ledger_transactions} 条，服务 {summary.counts.service_records} 条，预约 {summary.counts.appointments} 条，回访任务 {summary.counts.follow_up_tasks} 条，回访历史 {summary.counts.service_follow_up_history} 条。
+      {summary.inconsistentBalances > 0 && <strong> 有 {summary.inconsistentBalances} 位顾客的余额与流水合计不一致，须人工核对。</strong>}</p>}
+  </section>;
+}
+
 function SettingsPage({ configured, email, reminderRules, onReminderRuleChange, onSignOut }: {
   configured: boolean;
   email: string | null;
@@ -1975,9 +2049,10 @@ function SettingsPage({ configured, email, reminderRules, onReminderRuleChange, 
       <div className="detail-card settings-card">
         <div className="settings-line"><span>数据连接</span><strong>{configured ? "Supabase · 已配置" : "本地演示"}</strong></div>
         <div className="settings-line"><span>账号</span><strong>{email || "未连接账号"}</strong></div>
-        <div className="settings-line"><span>备份与恢复</span><strong className="muted">尚未开放</strong></div>
+        <div className="settings-line"><span>备份与恢复</span><strong className="muted">备份见下方，恢复未开放</strong></div>
         <div className="settings-line"><span>项目提醒</span><strong className="muted">下方设置天数</strong></div>
       </div>
+      <BackupSection configured={configured} />
       <div className="reminder-settings">
         <h2>项目邀约提醒</h2>
         <p>超过设置天数未做该项目时，显示在“待邀约”。留空表示暂不提醒。</p>

@@ -19,8 +19,9 @@ vi.mock("./db", () => ({
       add: async (value: PendingTransaction) => { mocks.pending.set(value.idempotency_key, value); },
       delete: async (key: string) => { mocks.pending.delete(key); },
       where: () => ({
-        equals: ([userId, customerId]: string[]) => ({
-          first: async () => [...mocks.pending.values()].find((item) => item.user_id === userId && item.customer_id === customerId)
+        equals: (key: string | string[]) => ({
+          first: async () => Array.isArray(key) ? [...mocks.pending.values()].find((item) => item.user_id === key[0] && item.customer_id === key[1]) : undefined,
+          count: async () => [...mocks.pending.values()].filter((item) => item.user_id === key).length
         })
       })
     },
@@ -45,7 +46,42 @@ vi.mock("./supabase", () => ({
   }
 }));
 
-import { applyLedgerTransaction, completeServiceFollowUp, createGuestAppointment, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadMonthlyRecharges, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
+import { applyLedgerTransaction, completeServiceFollowUp, createGuestAppointment, exportTextBackup, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadMonthlyRecharges, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
+
+describe("text backup export", () => {
+  beforeEach(() => {
+    mocks.pending.clear();
+    mocks.rpc.mockReset();
+    vi.stubGlobal("navigator", { onLine: true });
+  });
+
+  it("only accepts a complete snapshot for the signed-in user and reports missing migration", async () => {
+    const snapshot = {
+      version: 1, user_id: "test-user", exported_at: "2026-01-01T00:00:00Z",
+      tables: { customers: [], ledger_transactions: [], service_records: [], appointments: [], follow_up_tasks: [], service_follow_up_history: [] }
+    };
+    mocks.rpc.mockResolvedValueOnce({ data: snapshot, error: null })
+      .mockResolvedValueOnce({ data: { ...snapshot, user_id: "other" }, error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: "PGRST202", message: "missing function" } });
+    await expect(exportTextBackup()).resolves.toEqual(snapshot);
+    await expect(exportTextBackup()).rejects.toThrow("账号");
+    await expect(exportTextBackup()).rejects.toThrow("0009");
+  });
+
+  it("refuses exports while a transaction is unresolved or the device is offline", async () => {
+    mocks.pending.set("request", {
+      idempotency_key: "request", user_id: "test-user", customer_id: "customer",
+      kind: "recharge", amount_cents: 100, payment_method: "cash", note: "",
+      original_amount_cents: null, applied_discount_percent: null, update_discount: false,
+      discount_percent: null, created_at: "2026-01-01T00:00:00Z"
+    });
+    await expect(exportTextBackup()).rejects.toThrow("尚待核对");
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    mocks.pending.clear();
+    vi.stubGlobal("navigator", { onLine: false });
+    await expect(exportTextBackup()).rejects.toThrow("联网");
+  });
+});
 
 describe("follow-up information", () => {
   beforeEach(() => {

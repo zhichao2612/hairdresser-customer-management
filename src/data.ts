@@ -1,9 +1,26 @@
 import { customerCache, type CachedCustomer, type PendingTransaction } from "./db";
+import { validateTextBackup, type TextBackup } from "./backup";
 import { supabase } from "./supabase";
 import { appointmentStatuses } from "./types";
 import type { Appointment, AppointmentStatus, Customer, FollowUpHistory, LedgerKind, MemberCharge, MemberRecharge, NewAppointment, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord } from "./types";
 
 const MEDIA_BUCKET = "customer-media";
+
+export async function exportTextBackup(): Promise<TextBackup> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网并登录后才能导出备份。");
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const userId = userData.user.id;
+  const pending = await customerCache.pendingTransactions.where("user_id").equals(userId).count();
+  if (pending) throw new Error("存在尚待核对的会员交易，请先核对交易结果，再导出备份。");
+  const { data, error } = await supabase.rpc("export_text_backup");
+  if (error) {
+    if (error.code === "PGRST202" || error.code === "42883") throw new Error("数据库尚未安装 0009 备份更新。");
+    throw new Error(`读取备份失败：${error.message}`);
+  }
+  return validateTextBackup(data, userId).backup;
+}
+
 export interface CustomerMedia {
   name: string;
   kind: "image" | "video";

@@ -22,6 +22,7 @@ npm run build
 - `git diff --check`：通过。
 - 浏览器预览（390×844）：首页、顾客列表/详情、语音预览可显示；控制台无错误。
 - 生产预览确认 PWA manifest 与 Service Worker 注册成功，并缓存构建后的 JS/CSS 应用资源；未在离线网络下验收数据访问。
+- 临时代理域名由 Vite `server.allowedHosts` 和 `preview.allowedHosts` 白名单允许；代理域名变化后需更新。
 - 虚构语音输入“林小满今天烫发1280元，六折，会员卡扣款”正确预览 ¥768.00；预览不执行扣款。
 - 演示模式下充值/消费按钮禁用，避免误把演示资料当真实账本。
 - Supabase RLS、RPC、跨设备同步、真实余额和自动化幂等并发尚未配置/测试。

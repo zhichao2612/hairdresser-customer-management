@@ -1,7 +1,37 @@
 import { describe, expect, it } from "vitest";
-import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
+import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
+import type { Customer, ReminderServiceRecord } from "./types";
 
 describe("customer business calculations", () => {
+  it("uses occurred service records and treats date-only follow-ups as due from the morning", () => {
+    const now = new Date(2026, 2, 31, 8);
+    const customer: Customer = {
+      id: "c1", full_name: "虚构顾客", wechat_name: null, wechat_note: null, phone: null,
+      discount_percent: null, balance_cents: 0, last_visit_at: new Date(2026, 0, 1, 8).toISOString(),
+      notes: null, tags: [], preference: null, important_note: null, created_at: new Date(2025, 0, 1).toISOString()
+    };
+    const record: ReminderServiceRecord = {
+      id: "r1", customer_id: customer.id, service_date: new Date(2026, 0, 1, 8).toISOString(),
+      haircut_amount_cents: 100, perm_amount_cents: 0, color_amount_cents: 0, care_amount_cents: 0,
+      other_amount_cents: 0, follow_up_at: new Date(2026, 2, 31, 12).toISOString()
+    };
+    const rules = { haircut: "60", perm: "", color: "", care: "" };
+    const due = calculateDueReminders([customer], [
+      record,
+      { ...record, id: "duplicate" },
+      { ...record, id: "future", service_date: new Date(2026, 3, 1, 8).toISOString() },
+      { ...record, id: "later", follow_up_at: new Date(2026, 3, 1, 12).toISOString() }
+    ], rules, null, now);
+    expect(due).toHaveLength(1);
+    expect(due[0].reasons).toEqual(["剪发已超过 60 天", `计划回访（${new Date(2026, 2, 31, 12).toLocaleDateString("zh-CN")}）`]);
+    expect(calculateDueReminders([customer], [record], rules, 60, now)[0].reasons).toEqual(["超过 60 天未到店"]);
+    expect(calculateDueReminders([customer], [{ ...record, service_date: new Date(2026, 3, 1, 8).toISOString() }], rules, null, now)).toEqual([]);
+    expect(calculateDueReminders([customer], [record], { ...rules, haircut: "89" }, null, now)[0].reasons).toEqual([`计划回访（${new Date(2026, 2, 31, 12).toLocaleDateString("zh-CN")}）`]);
+    expect(() => calculateDueReminders([customer], [{ ...record, service_date: "invalid" }], rules, null, now)).toThrow();
+    expect(() => calculateDueReminders([customer], [{ ...record, follow_up_at: "invalid" }], rules, null, now)).toThrow();
+    expect(() => calculateDueReminders([customer], [{ ...record, haircut_amount_cents: -1 }], rules, null, now)).toThrow();
+  });
+
   it("summarizes recorded charges over local calendar periods without inventing history", () => {
     const now = new Date(2026, 2, 31, 12);
     const charge = (id: string, amount: number, date: Date) => ({ id, amount_cents: amount, created_at: date.toISOString() });

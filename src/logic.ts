@@ -1,4 +1,85 @@
-import type { MemberCharge, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
+import type { Customer, MemberCharge, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
+
+export const reminderCategories = [
+  { key: "haircut", label: "剪发", field: "haircut_amount_cents" },
+  { key: "perm", label: "烫发", field: "perm_amount_cents" },
+  { key: "color", label: "染发", field: "color_amount_cents" },
+  { key: "care", label: "护理", field: "care_amount_cents" }
+] as const;
+export type ReminderCategory = typeof reminderCategories[number]["key"];
+export type ReminderRules = Record<ReminderCategory, string>;
+
+export function calculateDueReminders(
+  customers: Customer[],
+  records: ReminderServiceRecord[],
+  rules: ReminderRules,
+  commandDays: number | null,
+  now = new Date()
+) {
+  const currentTime = now.getTime();
+  if (!Number.isFinite(currentTime)) throw new Error("提醒计算日期无效。");
+  const latest = new Map<string, Partial<Record<ReminderCategory, number>>>();
+  const followUps = new Map<string, Set<string>>();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+
+  if (commandDays === null) {
+    for (const record of records) {
+      const serviceTime = Date.parse(record.service_date);
+      const followUpTime = record.follow_up_at === null ? null : Date.parse(record.follow_up_at);
+      if (!Number.isFinite(serviceTime) || (followUpTime !== null && !Number.isFinite(followUpTime))) {
+        throw new Error("服务记录包含无效日期，无法计算提醒。");
+      }
+      if (reminderCategories.some(({ field }) => !Number.isSafeInteger(record[field]) || record[field] < 0)) {
+        throw new Error("服务记录包含无效金额，无法计算提醒。");
+      }
+      if (serviceTime > currentTime) continue;
+
+      const customerDates = latest.get(record.customer_id) ?? {};
+      for (const { key, field } of reminderCategories) {
+        if (record[field] > 0 && (customerDates[key] === undefined || serviceTime > customerDates[key])) {
+          customerDates[key] = serviceTime;
+        }
+      }
+      latest.set(record.customer_id, customerDates);
+
+      if (followUpTime !== null) {
+        const date = new Date(followUpTime);
+        const dueDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+        if (dueDate <= today) {
+          const dates = followUps.get(record.customer_id) ?? new Set<string>();
+          dates.add(date.toLocaleDateString("zh-CN"));
+          followUps.set(record.customer_id, dates);
+        }
+      }
+    }
+  }
+
+  const due: { customer: Customer; reasons: string[] }[] = [];
+  for (const customer of customers) {
+    const reasons: string[] = [];
+    if (commandDays !== null) {
+      if (customer.last_visit_at) {
+        const visit = Date.parse(customer.last_visit_at);
+        if (!Number.isFinite(visit)) throw new Error("顾客最近到店日期无效，无法计算提醒。");
+        const age = Math.max(0, Math.floor((currentTime - visit) / 86400000));
+        if (age > commandDays) reasons.push(`超过 ${commandDays} 天未到店`);
+      }
+    } else {
+      const dates = latest.get(customer.id);
+      for (const { key, label } of reminderCategories) {
+        const threshold = Number(rules[key]);
+        const visit = dates?.[key];
+        if (Number.isInteger(threshold) && threshold > 0 && visit !== undefined
+          && Math.floor((currentTime - visit) / 86400000) > threshold) {
+          reasons.push(`${label}已超过 ${threshold} 天`);
+        }
+      }
+      for (const date of followUps.get(customer.id) ?? []) reasons.push(`计划回访（${date}）`);
+    }
+    if (reasons.length) due.push({ customer, reasons });
+  }
+  return due;
+}
 
 const chineseDigits: Record<string, number> = {
   一: 1,

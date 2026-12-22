@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import type { Session } from "@supabase/supabase-js";
 import type { PendingTransaction } from "./db";
 import { applyLedgerTransaction, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
-import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
+import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, reminderCategories, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits, type ReminderCategory, type ReminderRules } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { Appointment, AppointmentStatus, Customer, LedgerKind, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
 
@@ -17,14 +17,6 @@ const pageNames: Record<Page, string> = {
   settings: "我的"
 };
 
-const reminderCategories = [
-  { key: "haircut", label: "剪发" },
-  { key: "perm", label: "烫发" },
-  { key: "color", label: "染发" },
-  { key: "care", label: "护理" }
-] as const;
-type ReminderCategory = typeof reminderCategories[number]["key"];
-type ReminderRules = Record<ReminderCategory, string>;
 const emptyReminderRules: ReminderRules = { haircut: "", perm: "", color: "", care: "" };
 
 const serviceAmountFields = [
@@ -966,6 +958,19 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
   const [loadingRecords, setLoadingRecords] = useState(true);
   const [error, setError] = useState("");
   const [discountFilter, setDiscountFilter] = useState("all");
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const refresh = () => setNow(new Date());
+    const interval = window.setInterval(refresh, 60000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -986,54 +991,17 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
     return () => { active = false; };
   }, [readOnly]);
 
-  const latestCategoryVisit = useMemo(() => {
-    const latest = new Map<string, Partial<Record<ReminderCategory, string>>>();
-    for (const record of records) {
-      const customerDates = latest.get(record.customer_id) ?? {};
-      for (const category of reminderCategories) {
-        const amount = record[`${category.key}_amount_cents` as keyof ReminderServiceRecord];
-        if (typeof amount !== "number" || amount <= 0) continue;
-        const current = customerDates[category.key];
-        if (!current || Date.parse(record.service_date) > Date.parse(current)) {
-          customerDates[category.key] = record.service_date;
-        }
-      }
-      latest.set(record.customer_id, customerDates);
+  const reminderSummary = useMemo(() => {
+    try {
+      return { due: calculateDueReminders(customers, records, reminderRules, commandDays, now), error: "" };
+    } catch (reason) {
+      return { due: [], error: reason instanceof Error ? reason.message : "无法计算邀约提醒。" };
     }
-    return latest;
-  }, [records]);
-
-  const dueCustomers = useMemo(() => {
-    const due: { customer: Customer; reasons: string[] }[] = [];
-    for (const customer of customers) {
-      const reasons: string[] = [];
-      if (commandDays !== null) {
-        const age = daysSince(customer.last_visit_at);
-        if (age !== null && age > commandDays) reasons.push(`超过 ${commandDays} 天未到店`);
-      } else {
-        const categoryDates = latestCategoryVisit.get(customer.id);
-        for (const category of reminderCategories) {
-          const threshold = Number(reminderRules[category.key]);
-          const visitDate = categoryDates?.[category.key];
-          const age = daysSince(visitDate ?? null);
-          if (Number.isInteger(threshold) && threshold > 0 && age !== null && age > threshold) {
-            reasons.push(`${category.label}已超过 ${threshold} 天`);
-          }
-        }
-        for (const record of records) {
-          if (record.customer_id === customer.id && record.follow_up_at && Date.parse(record.follow_up_at) <= Date.now()) {
-            reasons.push(`计划回访（${new Date(record.follow_up_at).toLocaleDateString("zh-CN")}）`);
-          }
-        }
-      }
-      if (reasons.length) due.push({ customer, reasons: [...new Set(reasons)] });
-    }
-    return due;
-  }, [commandDays, customers, latestCategoryVisit, records, reminderRules]);
+  }, [commandDays, customers, now, records, reminderRules]);
 
   const discountOptions = [...new Set(customers.filter((customer) => customer.customer_type !== "non_member").map((customer) => customer.discount_percent))]
     .sort((a, b) => (a ?? 101) - (b ?? 101));
-  const filteredDueCustomers = dueCustomers.filter(({ customer }) => {
+  const filteredDueCustomers = reminderSummary.due.filter(({ customer }) => {
     if (discountFilter === "all") return true;
     if (customer.customer_type === "non_member") return false;
     if (discountFilter === "none") return customer.discount_percent === null;
@@ -1055,8 +1023,9 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
       </label>
       {readOnly && <div className="notice neutral-notice">需要联网并应用数据库迁移后，才能查看真实邀约名单。</div>}
       {error && <div className="notice error-notice" role="alert">{error}</div>}
+      {reminderSummary.error && <div className="notice error-notice" role="alert">{reminderSummary.error}</div>}
       {!readOnly && loadingRecords && <div className="loading-line">正在计算邀约名单…</div>}
-      {!readOnly && !loadingRecords && !error && (
+      {!readOnly && !loadingRecords && !error && !reminderSummary.error && (
         <div className="customer-stack invite-list">
           {filteredDueCustomers.map(({ customer, reasons }) => (
             <button className="customer-row" key={customer.id} onClick={() => onSelect(customer)}>
@@ -1069,6 +1038,7 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
           {!filteredDueCustomers.length && <EmptyState title="暂时没有符合条件的顾客" detail="可在“我的”中设置各项目提醒天数，或调整折扣筛选。" />}
         </div>
       )}
+      {!readOnly && commandDays === null && <p className="settings-note">计划回访尚不能标记完成，过期日期会继续显示；联系前请核对是否已回访。本页面不会自动发送消息。</p>}
     </section>
   );
 }

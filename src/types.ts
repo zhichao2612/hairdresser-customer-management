@@ -1,0 +1,39 @@
+export interface Customer {
+  id: string;
+  full_name: string;
+  wechat_name: string | null;
+  wechat_note: string | null;
+  phone: string | null;
+  discount_percent: number | null;
+  balance_cents: number;
+  last_visit_at: string | null;
+  notes: string | null;
+  tags: string[];
+  preference: string | null;
+  important_note: string | null;
+  created_at: string;
+}
+
+export interface NewCustomer {
+  full_name: string;
+  wechat_name: string | null;
+  wechat_note: string | null;
+  phone: string | null;
+  discount_percent: number | null;
+  notes: string | null;
+  preference: string | null;
+  important_note: string | null;
+}
+
+export type LedgerKind = "recharge" | "charge";
+export type PaymentMethod = "member_balance" | "cash" | "wechat" | "other" | "manual";
+
+export interface VoicePreview {
+  kind: "charge";
+  customerName: string;
+  serviceName: string;
+  originalCents: number;
+  discountPercent: number;
+  amountCents: number;
+  sourceText: string;
+}

@@ -1,0 +1,7 @@
+# 更新记录
+
+## Unreleased
+- 初始化 React + TypeScript + Vite 响应式 PWA、虚构顾客演示工作台和语音消费预览。
+- 添加 Supabase 登录/顾客数据访问基础、PostgreSQL RLS/账本事务迁移及 IndexedDB 顾客缓存与待核对幂等请求。
+- 添加项目需求、路线图、数据库、备份、测试和 AI 开发规范文档。
+- 目前只通过本地自动测试/浏览器预览；尚未连接 Supabase 或真机验收，不可录入真实顾客资料。

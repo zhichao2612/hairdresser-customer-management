@@ -45,7 +45,55 @@ vi.mock("./supabase", () => ({
   }
 }));
 
-import { applyLedgerTransaction, createGuestAppointment, getCustomerMediaUrl, listCustomerMedia, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus } from "./data";
+import { applyLedgerTransaction, createGuestAppointment, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus } from "./data";
+
+describe("appointment pagination", () => {
+  beforeEach(() => {
+    mocks.from.mockReset();
+    vi.stubGlobal("navigator", { onLine: true });
+  });
+
+  function queryFor(pages: Array<{ data: unknown[] | null; error: { message: string } | null }>) {
+    return {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      gte: vi.fn().mockReturnThis(),
+      lt: vi.fn().mockReturnThis(),
+      gt: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) =>
+        Promise.resolve(pages.shift()).then(resolve, reject)
+    };
+  }
+
+  it("reads every daily page and orders simultaneous appointments without dropping either", async () => {
+    const query = queryFor([
+      { data: [{ id: "a", starts_at: "2026-03-01T11:00:00Z" }], error: null },
+      { data: [{ id: "b", starts_at: "2026-03-01T10:00:00Z" }, { id: "c", starts_at: "2026-03-01T10:00:00Z" }], error: null },
+      { data: [], error: null }
+    ]);
+    mocks.from.mockReturnValue(query);
+    const result = await loadAppointmentsForDay("2026-03-01");
+    expect(result.map((appointment) => appointment.id)).toEqual(["b", "c", "a"]);
+    expect(query.gt).toHaveBeenCalledWith("id", "a");
+    expect(query.gte).toHaveBeenCalledWith("starts_at", new Date("2026-03-01T00:00:00").toISOString());
+  });
+
+  it("loads the full customer history in descending time order and reports incomplete reads", async () => {
+    const query = queryFor([
+      { data: [{ id: "a", starts_at: "2025-01-01T00:00:00Z" }], error: null },
+      { data: [{ id: "b", starts_at: "2026-01-01T00:00:00Z" }], error: null },
+      { data: [], error: null }
+    ]);
+    mocks.from.mockReturnValue(query);
+    expect((await loadCustomerAppointments("customer")).map((appointment) => appointment.id)).toEqual(["b", "a"]);
+    expect(query.eq).toHaveBeenCalledWith("customer_id", "customer");
+    const failing = queryFor([{ data: [{ id: "a" }], error: null }, { data: null, error: { message: "network failure" } }]);
+    mocks.from.mockReturnValue(failing);
+    await expect(loadCustomerAppointments("customer")).rejects.toThrow("network failure");
+  });
+});
 
 describe("private customer media", () => {
   beforeEach(() => {

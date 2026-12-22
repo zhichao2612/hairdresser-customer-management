@@ -257,32 +257,36 @@ export async function loadReminderServiceRecords(): Promise<ReminderServiceRecor
 
 export async function loadAppointmentsForDay(day: string): Promise<Appointment[]> {
   if (!supabase || !navigator.onLine) throw new Error("需要联网后才能查看预约。");
+  const client = supabase;
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
   const start = new Date(`${day}T00:00:00`);
   const end = new Date(start);
   end.setDate(end.getDate() + 1);
-  const { data, error } = await supabase
-    .from("appointments")
-    .select("*")
-    .gte("starts_at", start.toISOString())
-    .lt("starts_at", end.toISOString())
-    .order("starts_at", { ascending: true });
-  if (error) throw new Error(error.message);
-  return data as Appointment[];
+  const records = await loadAllById<Appointment>((afterId) => {
+    let query = client.from("appointments").select("*")
+      .gte("starts_at", start.toISOString())
+      .lt("starts_at", end.toISOString())
+      .order("id").limit(500);
+    if (afterId !== null) query = query.gt("id", afterId);
+    return query;
+  });
+  return records.sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at) || a.id.localeCompare(b.id));
 }
 
 export async function loadCustomerAppointments(customerId: string): Promise<Appointment[]> {
   if (!supabase || !navigator.onLine) throw new Error("需要联网后才能查看预约历史。");
+  const client = supabase;
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
-  const { data, error } = await supabase
-    .from("appointments")
-    .select("*")
-    .eq("customer_id", customerId)
-    .order("starts_at", { ascending: false });
-  if (error) throw new Error(error.message);
-  return data as Appointment[];
+  const records = await loadAllById<Appointment>((afterId) => {
+    let query = client.from("appointments").select("*")
+      .eq("customer_id", customerId)
+      .order("id").limit(500);
+    if (afterId !== null) query = query.gt("id", afterId);
+    return query;
+  });
+  return records.sort((a, b) => Date.parse(b.starts_at) - Date.parse(a.starts_at) || a.id.localeCompare(b.id));
 }
 
 export async function createAppointment(input: NewAppointment): Promise<Appointment> {

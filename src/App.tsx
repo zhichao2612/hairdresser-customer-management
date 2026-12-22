@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import type { PendingTransaction } from "./db";
-import { applyLedgerTransaction, completeServiceFollowUp, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
-import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, reminderCategories, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits, type ReminderCategory, type ReminderRules } from "./logic";
+import { applyLedgerTransaction, completeServiceFollowUp, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadMonthlyRecharges, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
+import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, reminderCategories, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeMonthlyRecharges, summarizeServiceCategories, summarizeServiceVisits, type ReminderCategory, type ReminderRules } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { Appointment, AppointmentStatus, Customer, FollowUpHistory, LedgerKind, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
 
@@ -821,6 +821,7 @@ function HomePage({ customers, readOnly, onOpenCustomers, onOpenAppointments, on
         )) : <EmptyState title="还没有顾客资料" detail="添加顾客后，这里会显示最近到店情况。" />}
       </div>
 
+      <RechargeOverview readOnly={readOnly} />
       <ServiceOverview readOnly={readOnly} />
 
       <div className="section-heading section-gap">
@@ -956,6 +957,76 @@ function ServiceOverview({ readOnly }: { readOnly: boolean }) {
         <p className="settings-note">占比按已录入的服务分项金额计算，包括“其他”；不等同于实收金额或顾客人数占比。</p>
       </div>
       : <EmptyState title="暂无可统计的服务金额" detail="开始填写各服务项目金额后，这里会显示占比；未记录的历史不会补算。" />)}
+  </section>;
+}
+
+function RechargeOverview({ readOnly }: { readOnly: boolean }) {
+  const [day, setDay] = useState(localDateInput);
+  const [revision, setRevision] = useState(0);
+  const [online, setOnline] = useState(navigator.onLine);
+  const [result, setResult] = useState<{ day: string; asOf: Date; totals: ReturnType<typeof summarizeMonthlyRecharges> } | null>(null);
+  const [loading, setLoading] = useState(!readOnly);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const updateDay = () => setDay(localDateInput());
+    const refresh = () => {
+      if (document.visibilityState === "visible") {
+        setOnline(navigator.onLine);
+        updateDay();
+        setRevision((value) => value + 1);
+      }
+    };
+    const networkChanged = () => { setOnline(navigator.onLine); updateDay(); };
+    const timer = window.setInterval(updateDay, 60000);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("online", networkChanged);
+    window.addEventListener("offline", networkChanged);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", networkChanged);
+      window.removeEventListener("offline", networkChanged);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setResult(null);
+    setError("");
+    if (readOnly || !online) {
+      setLoading(false);
+      return () => { active = false; };
+    }
+    setLoading(true);
+    const asOf = new Date();
+    void loadMonthlyRecharges(asOf).then((records) => {
+      const totals = summarizeMonthlyRecharges(records, asOf);
+      if (active) setResult({ day, asOf, totals });
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : "读取充值统计失败。");
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [day, readOnly, online, revision]);
+
+  return <section className="service-history">
+    <div className="section-heading"><div><h2>本月会员充值流水</h2><p>仅统计已记录的会员充值</p></div></div>
+    {(readOnly || !online) && <p className="muted">演示或离线状态无法查看充值统计，请确认配置和网络后刷新。</p>}
+    {!readOnly && online && loading && <div className="loading-line">正在读取充值流水…</div>}
+    {!readOnly && online && error && <div className="notice error-notice" role="alert">充值统计读取失败：{error}<button onClick={() => setRevision((value) => value + 1)}>重试</button></div>}
+    {!readOnly && online && !loading && !error && result && result.day === day && <div className="service-summary">
+      <div className="service-summary-total"><span>本月已记录充值合计</span><strong>{formatMoney(result.totals.total)}</strong></div>
+      <div className="service-category-grid">
+        <div><span>微信</span><strong>{formatMoney(result.totals.wechat)}</strong></div>
+        <div><span>现金</span><strong>{formatMoney(result.totals.cash)}</strong></div>
+        <div><span>其他 / 手工</span><strong>{formatMoney(result.totals.other)}</strong></div>
+      </div>
+      <p className="settings-note">截至 {result.asOf.toLocaleString("zh-CN")}（本机时间）。充值不等于营业收入；不含现金/微信直接消费，未扣退款或冲正，也不包含未记录的历史。读取期间若有新流水，请刷新后核对。</p>
+    </div>}
   </section>;
 }
 

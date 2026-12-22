@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
-import type { Customer, ReminderServiceRecord } from "./types";
+import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeMonthlyRecharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
+import type { Customer, MemberRecharge, ReminderServiceRecord } from "./types";
 
 describe("customer business calculations", () => {
   it("uses occurred service records and treats date-only follow-ups as due from the morning", () => {
@@ -49,6 +49,23 @@ describe("customer business calculations", () => {
     expect(summary).toMatchObject({ monthCents: 3500, sixMonthsCents: 6500, yearCents: 6850, latest: { id: "latest" } });
     expect(summarizeMemberCharges([], now).latest).toBeNull();
     expect(() => summarizeMemberCharges([{ id: "bad", amount_cents: 100, created_at: "invalid" }], now)).toThrow();
+  });
+
+  it("totals recorded recharge methods through the requested time without inventing revenue", () => {
+    const now = new Date(2026, 2, 20, 12);
+    const row = (method: MemberRecharge["payment_method"], amount: number, when = now): MemberRecharge => ({
+      id: method, user_id: "test-user", kind: "recharge", amount_cents: amount,
+      payment_method: method, created_at: when.toISOString()
+    });
+    expect(summarizeMonthlyRecharges([
+      row("cash", 100), row("wechat", 250), row("other", 75), row("manual", 25),
+      row("cash", 1000, new Date(2026, 2, 20, 13))
+    ], now)).toEqual({ cash: 100, wechat: 250, other: 100, total: 450 });
+    expect(summarizeMonthlyRecharges([], now)).toEqual({ cash: 0, wechat: 0, other: 0, total: 0 });
+    expect(() => summarizeMonthlyRecharges([row("cash", -1)], now)).toThrow("无效");
+    expect(() => summarizeMonthlyRecharges([{ ...row("cash", 1), created_at: "invalid" }], now)).toThrow("无效");
+    expect(() => summarizeMonthlyRecharges([{ ...row("cash", 1), payment_method: "member_balance" as MemberRecharge["payment_method"] }], now)).toThrow("无效");
+    expect(() => summarizeMonthlyRecharges([row("cash", Number.MAX_SAFE_INTEGER), row("cash", 1)], now)).toThrow("安全范围");
   });
 
   it("calculates visit frequency from distinct recorded local days", () => {

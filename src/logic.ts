@@ -1,4 +1,4 @@
-import type { Customer, MemberCharge, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
+import type { Customer, MemberCharge, MemberRecharge, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
 
 export function shiftAppointmentDay(day: string, amount: -1 | 1): string {
   const date = new Date(`${day}T12:00:00`);
@@ -146,6 +146,24 @@ export function summarizeMemberCharges(charges: MemberCharge[], now = new Date()
     }
   }
   return { latest, monthCents, sixMonthsCents, yearCents };
+}
+
+export function summarizeMonthlyRecharges(records: MemberRecharge[], now: Date) {
+  if (!Number.isFinite(now.getTime())) throw new Error("统计日期无效。");
+  const totals = { cash: 0, wechat: 0, other: 0, total: 0 };
+  for (const record of records) {
+    const time = Date.parse(record.created_at);
+    if (!Number.isFinite(time) || !Number.isSafeInteger(record.amount_cents) || record.amount_cents <= 0
+      || !["cash", "wechat", "other", "manual"].includes(record.payment_method)) {
+      throw new Error("充值记录包含无效金额、日期或收款方式，无法统计。");
+    }
+    if (time > now.getTime()) continue;
+    const category = record.payment_method === "manual" ? "other" : record.payment_method;
+    totals[category] += record.amount_cents;
+    totals.total += record.amount_cents;
+    if (!Number.isSafeInteger(totals[category]) || !Number.isSafeInteger(totals.total)) throw new Error("充值统计金额超出安全范围。");
+  }
+  return totals;
 }
 
 export function summarizeServiceVisits(records: Pick<ServiceRecord, "service_date">[], now = new Date()) {

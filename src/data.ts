@@ -1,6 +1,6 @@
 import { customerCache, type CachedCustomer, type PendingTransaction } from "./db";
 import { supabase } from "./supabase";
-import type { Appointment, AppointmentStatus, Customer, FollowUpHistory, LedgerKind, MemberCharge, NewAppointment, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord } from "./types";
+import type { Appointment, AppointmentStatus, Customer, FollowUpHistory, LedgerKind, MemberCharge, MemberRecharge, NewAppointment, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord } from "./types";
 
 const MEDIA_BUCKET = "customer-media";
 export interface CustomerMedia {
@@ -277,6 +277,32 @@ export async function loadCustomerCharges(customerId: string): Promise<MemberCha
     if (afterId !== null) query = query.gt("id", afterId);
     return query;
   });
+}
+
+export async function loadMonthlyRecharges(now: Date): Promise<MemberRecharge[]> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网后才能查看充值统计。");
+  if (!Number.isFinite(now.getTime())) throw new Error("统计日期无效。");
+  const client = supabase;
+  const { data: userData, error: userError } = await client.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const userId = userData.user.id;
+  const start = new Date(now.getFullYear(), now.getMonth(), 1);
+  const end = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  const records = await loadAllById<MemberRecharge>((afterId) => {
+    let query = client.from("ledger_transactions")
+      .select("id, user_id, kind, amount_cents, payment_method, created_at")
+      .eq("user_id", userId).eq("kind", "recharge")
+      .gte("created_at", start.toISOString()).lt("created_at", end.toISOString())
+      .order("id").limit(500);
+    if (afterId !== null) query = query.gt("id", afterId);
+    return query;
+  });
+  if (records.some((record) => record.user_id !== userId || record.kind !== "recharge"
+    || !Number.isFinite(Date.parse(record.created_at))
+    || Date.parse(record.created_at) < start.getTime() || Date.parse(record.created_at) >= end.getTime())) {
+    throw new Error("充值记录包含无法核对的账号或日期。");
+  }
+  return records;
 }
 
 export async function createServiceRecord(customerId: string, input: NewServiceRecord): Promise<ServiceRecord> {

@@ -75,6 +75,15 @@ export interface MemberCharge {
   created_at: string;
 }
 
+export interface MemberRecharge {
+  id: string;
+  user_id: string;
+  kind: "recharge";
+  amount_cents: number;
+  payment_method: "cash" | "wechat" | "other" | "manual";
+  created_at: string;
+}
+
 export interface FollowUpHistory {
   id: string;
   due_at: string;

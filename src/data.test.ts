@@ -45,7 +45,7 @@ vi.mock("./supabase", () => ({
   }
 }));
 
-import { applyLedgerTransaction, completeServiceFollowUp, createGuestAppointment, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
+import { applyLedgerTransaction, completeServiceFollowUp, createGuestAppointment, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadMonthlyRecharges, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
 
 describe("follow-up information", () => {
   beforeEach(() => {
@@ -155,6 +155,53 @@ describe("follow-up information", () => {
     await expect(loadCustomerFollowUpHistory("customer")).rejects.toThrow("无法核对");
     await expect(loadCustomerFollowUpHistory("customer")).rejects.toThrow("无法核对");
     await expect(loadCustomerFollowUpHistory("customer")).rejects.toThrow("network failure");
+  });
+});
+
+describe("monthly recharge reads", () => {
+  beforeEach(() => {
+    mocks.from.mockReset();
+    vi.stubGlobal("navigator", { onLine: true });
+  });
+
+  function queryFor(pages: Array<{ data: unknown[] | null; error: { message: string } | null }>) {
+    return {
+      select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), gte: vi.fn().mockReturnThis(),
+      lt: vi.fn().mockReturnThis(), gt: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) => Promise.resolve(pages.shift()).then(resolve, reject)
+    };
+  }
+
+  const record = (id: string) => ({
+    id, user_id: "test-user", kind: "recharge", amount_cents: 500,
+    payment_method: "cash", created_at: new Date(2026, 2, 15, 12).toISOString()
+  });
+  const now = new Date(2026, 2, 20, 12);
+
+  it("reads every page within local month boundaries and filters by account and kind", async () => {
+    const query = queryFor([{ data: [record("a")], error: null }, { data: [record("b")], error: null }, { data: [], error: null }]);
+    mocks.from.mockReturnValue(query);
+    expect((await loadMonthlyRecharges(now)).map((row) => row.id)).toEqual(["a", "b"]);
+    expect(query.eq).toHaveBeenCalledWith("user_id", "test-user");
+    expect(query.eq).toHaveBeenCalledWith("kind", "recharge");
+    expect(query.gte).toHaveBeenCalledWith("created_at", new Date(2026, 2, 1).toISOString());
+    expect(query.lt).toHaveBeenCalledWith("created_at", new Date(2026, 3, 1).toISOString());
+    expect(query.gt).toHaveBeenCalledWith("id", "a");
+  });
+
+  it("rejects foreign, wrong-kind, out-of-month, and incomplete reads", async () => {
+    const query = queryFor([
+      { data: [{ ...record("a"), user_id: "other" }], error: null }, { data: [], error: null },
+      { data: [{ ...record("a"), kind: "charge" }], error: null }, { data: [], error: null },
+      { data: [{ ...record("a"), created_at: new Date(2026, 3, 1).toISOString() }], error: null }, { data: [], error: null },
+      { data: [record("a")], error: null }, { data: null, error: { message: "network failure" } }
+    ]);
+    mocks.from.mockReturnValue(query);
+    await expect(loadMonthlyRecharges(now)).rejects.toThrow("无法核对");
+    await expect(loadMonthlyRecharges(now)).rejects.toThrow("无法核对");
+    await expect(loadMonthlyRecharges(now)).rejects.toThrow("无法核对");
+    await expect(loadMonthlyRecharges(now)).rejects.toThrow("network failure");
   });
 });
 

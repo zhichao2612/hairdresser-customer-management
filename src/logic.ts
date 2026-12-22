@@ -206,7 +206,7 @@ export function summarizeServiceCategories(records: CategoryServiceRecord[], now
   return { ...totals, total };
 }
 
-export function summarizeCustomerServiceCategories(records: CategoryServiceRecord[], now = new Date()) {
+export function summarizeCustomerServiceCategories(records: (CategoryServiceRecord & Pick<ServiceRecord, "services">)[], now = new Date()) {
   const totals = summarizeServiceCategories(records, now);
   const days = {
     haircut: new Set<number>(),
@@ -217,13 +217,17 @@ export function summarizeCustomerServiceCategories(records: CategoryServiceRecor
   };
   for (const record of records) {
     const date = new Date(record.service_date);
+    if (!Array.isArray(record.services) || !record.services.every((service) => typeof service === "string")) {
+      throw new Error("服务记录包含无效项目名称，无法统计项目天数。");
+    }
     if (date.getTime() > now.getTime()) continue;
     const day = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
-    if (record.haircut_amount_cents > 0) days.haircut.add(day);
-    if (record.perm_amount_cents > 0) days.perm.add(day);
-    if (record.color_amount_cents > 0) days.color.add(day);
-    if (record.care_amount_cents > 0) days.care.add(day);
-    if (record.other_amount_cents > 0) days.other.add(day);
+    const names = new Set(record.services.flatMap((service) => service.split(/[\s,，、;；]+/)).filter(Boolean));
+    if (record.haircut_amount_cents > 0 || names.has("剪发")) days.haircut.add(day);
+    if (record.perm_amount_cents > 0 || names.has("烫发")) days.perm.add(day);
+    if (record.color_amount_cents > 0 || names.has("染发")) days.color.add(day);
+    if (record.care_amount_cents > 0 || names.has("护理")) days.care.add(day);
+    if (record.other_amount_cents > 0 || names.has("其他")) days.other.add(day);
   }
   return {
     ...totals,

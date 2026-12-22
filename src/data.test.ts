@@ -383,9 +383,13 @@ describe("customer charge loading", () => {
   });
 
   it("returns all service records in visit-date order", async () => {
+    const record = (id: string, date: string) => ({
+      id, user_id: "test-user", customer_id: "customer", service_date: date, services: ["剪发"],
+      haircut_amount_cents: 0, perm_amount_cents: 0, color_amount_cents: 0, care_amount_cents: 0, other_amount_cents: 0
+    });
     const pages = [
-      [{ id: "a", service_date: "2025-01-01" }],
-      [{ id: "b", service_date: "2026-01-01" }],
+      [record("a", "2025-01-01")],
+      [record("b", "2026-01-01")],
       []
     ];
     const query = {
@@ -399,9 +403,35 @@ describe("customer charge loading", () => {
     };
     mocks.from.mockReturnValue(query);
     await expect(loadServiceRecords("customer")).resolves.toEqual([
-      { id: "b", service_date: "2026-01-01" },
-      { id: "a", service_date: "2025-01-01" }
+      record("b", "2026-01-01"),
+      record("a", "2025-01-01")
     ]);
+    expect(query.eq).toHaveBeenCalledWith("user_id", "test-user");
+    expect(query.eq).toHaveBeenCalledWith("customer_id", "customer");
+  });
+
+  it("rejects foreign, malformed or incomplete service records instead of displaying partial statistics", async () => {
+    const record = {
+      id: "a", user_id: "test-user", customer_id: "customer", service_date: "2026-01-01", services: ["剪发"],
+      haircut_amount_cents: 0, perm_amount_cents: 0, color_amount_cents: 0, care_amount_cents: 0, other_amount_cents: 0
+    };
+    const pages = [
+      { data: [{ ...record, user_id: "other" }], error: null }, { data: [], error: null },
+      { data: [{ ...record, customer_id: "other" }], error: null }, { data: [], error: null },
+      { data: [{ ...record, services: null }], error: null }, { data: [], error: null },
+      { data: [record], error: null }, { data: null, error: { message: "network failure" } }
+    ];
+    const query = {
+      select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(), gt: vi.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) =>
+        Promise.resolve(pages.shift()).then(resolve, reject)
+    };
+    mocks.from.mockReturnValue(query);
+    await expect(loadServiceRecords("customer")).rejects.toThrow("无法核对");
+    await expect(loadServiceRecords("customer")).rejects.toThrow("无法核对");
+    await expect(loadServiceRecords("customer")).rejects.toThrow("无法核对");
+    await expect(loadServiceRecords("customer")).rejects.toThrow("network failure");
   });
 
   it("does not cache a partial customer list when a later page fails", async () => {

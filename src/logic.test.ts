@@ -93,10 +93,11 @@ describe("customer business calculations", () => {
     expect(() => summarizeServiceCategories([{ ...record, haircut_amount_cents: Number.MAX_SAFE_INTEGER }], now)).toThrow();
   });
 
-  it("counts distinct recorded category days without inventing free or future services", () => {
+  it("counts category days from standard names or amounts without guessing other names", () => {
     const now = new Date(2026, 2, 31, 12);
     const record = {
       service_date: new Date(2026, 2, 1, 9).toISOString(),
+      services: [],
       haircut_amount_cents: 5000,
       perm_amount_cents: 0,
       color_amount_cents: 10000,
@@ -107,9 +108,11 @@ describe("customer business calculations", () => {
       record,
       { ...record, service_date: new Date(2026, 2, 1, 20).toISOString(), perm_amount_cents: 100 },
       { ...record, service_date: new Date(2026, 2, 2, 9).toISOString(), color_amount_cents: 0 },
-      { ...record, service_date: new Date(2026, 3, 1, 9).toISOString(), care_amount_cents: 100 }
+      { ...record, service_date: new Date(2026, 2, 3, 9).toISOString(), services: ["烫发、护理", "补染"], haircut_amount_cents: 0, color_amount_cents: 0 },
+      { ...record, service_date: new Date(2026, 2, 3, 10).toISOString(), services: ["其他；护理"], haircut_amount_cents: 0, color_amount_cents: 0 },
+      { ...record, service_date: new Date(2026, 3, 1, 9).toISOString(), services: ["其他"], care_amount_cents: 100 }
     ], now);
-    expect(summary.days).toEqual({ haircut: 2, perm: 1, color: 1, care: 0, other: 0 });
+    expect(summary.days).toEqual({ haircut: 2, perm: 2, color: 1, care: 1, other: 1 });
     expect(summary.total).toBe(35100);
     expect(summarizeCustomerServiceCategories([], now).days.haircut).toBe(0);
     expect(() => summarizeCustomerServiceCategories([{ ...record, service_date: "invalid" }], now)).toThrow();

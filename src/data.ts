@@ -221,11 +221,19 @@ export async function loadServiceRecords(customerId: string): Promise<ServiceRec
   const client = supabase;
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const userId = userData.user.id;
   const records = await loadAllById<ServiceRecord>((afterId) => {
-    let query = client.from("service_records").select("*").eq("customer_id", customerId).order("id").limit(500);
+    let query = client.from("service_records").select("*").eq("user_id", userId).eq("customer_id", customerId).order("id").limit(500);
     if (afterId !== null) query = query.gt("id", afterId);
     return query;
   });
+  if (records.some((record) => record.user_id !== userId || record.customer_id !== customerId
+    || typeof record.service_date !== "string" || !Number.isFinite(Date.parse(record.service_date))
+    || !Array.isArray(record.services) || !record.services.every((name) => typeof name === "string")
+    || ![record.haircut_amount_cents, record.perm_amount_cents, record.color_amount_cents, record.care_amount_cents, record.other_amount_cents]
+      .every((amount) => Number.isSafeInteger(amount) && amount >= 0))) {
+    throw new Error("服务记录包含无法核对的账号、顾客、项目、日期或金额。");
+  }
   return records.sort((a, b) => b.service_date.localeCompare(a.service_date));
 }
 

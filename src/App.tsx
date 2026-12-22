@@ -530,6 +530,7 @@ function Workspace({ session }: { session: Session | null }) {
         {loading && <div className="loading-line">正在同步顾客资料…</div>}
         {selected ? (
           <CustomerDetail
+            key={selected.id}
             customer={selected}
             readOnly={!isSupabaseConfigured || offline}
             onBack={() => setSelected(null)}
@@ -915,7 +916,7 @@ function ServiceCategoryGrid({ totals, days }: { totals: ReturnType<typeof summa
       <span>{label}</span>
       <strong>{formatMoney(amount)}</strong>
       {totals.total > 0 && <small>占 {(amount / totals.total * 100).toFixed(1)}%</small>}
-      {categoryDays !== undefined && <small>有金额记录 {categoryDays} 天</small>}
+      {categoryDays !== undefined && <small>已记录 {categoryDays} 天</small>}
     </div>)}
   </div>;
 }
@@ -1581,6 +1582,8 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
   const [serviceRecords, setServiceRecords] = useState<ServiceRecord[]>([]);
   const [serviceLoading, setServiceLoading] = useState(true);
   const [serviceError, setServiceError] = useState("");
+  const [serviceReadError, setServiceReadError] = useState("");
+  const [serviceRevision, setServiceRevision] = useState(0);
   const [showServiceForm, setShowServiceForm] = useState(false);
   const [followUpToComplete, setFollowUpToComplete] = useState<ServiceRecord | null>(null);
   const [followUpRevision, setFollowUpRevision] = useState(0);
@@ -1615,8 +1618,9 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
 
   useEffect(() => {
     let active = true;
+    setServiceRecords([]);
+    setServiceReadError("");
     if (readOnly) {
-      setServiceRecords([]);
       setServiceLoading(false);
       return () => { active = false; };
     }
@@ -1625,12 +1629,12 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
     void loadServiceRecords(customer.id).then((records) => {
       if (active) setServiceRecords(records);
     }).catch((reason: unknown) => {
-      if (active) setServiceError(reason instanceof Error ? reason.message : "读取服务记录失败。");
+      if (active) setServiceReadError(reason instanceof Error ? reason.message : "读取服务记录失败。");
     }).finally(() => {
       if (active) setServiceLoading(false);
     });
     return () => { active = false; };
-  }, [customer.id, readOnly]);
+  }, [customer.id, readOnly, serviceRevision]);
 
   useEffect(() => {
     let active = true;
@@ -1755,18 +1759,19 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
       <section className="service-history" ref={serviceHistoryRef}>
         <div className="section-heading">
           <div><h2>服务记录</h2><p>从开始记录之日起逐步累计</p></div>
-          <button className="primary-button add-button" disabled={readOnly} onClick={() => setShowServiceForm(true)}>＋ 记录本次</button>
+          <button className="primary-button add-button" disabled={readOnly || serviceLoading || !!serviceReadError} onClick={() => setShowServiceForm(true)}>＋ 记录本次</button>
         </div>
         {readOnly && <div className="notice neutral-notice">连接并完成数据库更新后，可开始记录服务；演示模式不会保存资料。</div>}
         {serviceError && <div className="notice error-notice" role="alert">{serviceError}<button onClick={() => setServiceError("")}>知道了</button></div>}
+        {!readOnly && serviceReadError && <div className="notice error-notice" role="alert">读取服务记录失败：{serviceReadError}<button onClick={() => setServiceRevision((current) => current + 1)}>重试</button></div>}
         {!readOnly && serviceLoading && <div className="loading-line">正在读取服务记录…</div>}
-        {!readOnly && !serviceLoading && serviceRecords.length > 0 && (
+        {!readOnly && !serviceLoading && !serviceReadError && serviceRecords.length > 0 && (
           <div className="service-summary">
             {categorySummary.error && <div className="notice error-notice" role="alert">{categorySummary.error}</div>}
             {categorySummary.result && <>
               <div className="service-summary-total"><span>已记录 {serviceRecords.length} 条 · 截至当前的服务金额</span><strong>{formatMoney(categorySummary.result.total)}</strong></div>
               <ServiceCategoryGrid totals={categorySummary.result} days={categorySummary.result.days} />
-              <p className="settings-note">占比按已录入的服务分项金额计算，不等同于实收金额。项目天数只统计填写了大于零金额的日期，同日去重；免费、未填金额和未记录的服务不计入。</p>
+              <p className="settings-note">占比按已录入的服务分项金额计算，不等同于实收金额。项目天数只统计填写了对应金额或标准项目名的日期，同日去重；其他写法和未记录的服务不计入。</p>
             </>}
             {visitSummary.error && <div className="notice error-notice" role="alert">{visitSummary.error}</div>}
             {visitSummary.result && <p className="settings-note">
@@ -1775,10 +1780,10 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
             </p>}
           </div>
         )}
-        {!readOnly && !serviceLoading && !serviceRecords.length && !serviceError && (
+        {!readOnly && !serviceLoading && !serviceRecords.length && !serviceReadError && (
           <EmptyState title="还没有服务记录" detail="从今天开始记录，每次到店的服务和金额会逐渐形成统计。" />
         )}
-        <div className="service-record-stack">
+        {!readOnly && !serviceLoading && !serviceReadError && <div className="service-record-stack">
           {serviceRecords.map((record) => {
             const amount = record.haircut_amount_cents + record.perm_amount_cents + record.color_amount_cents + record.care_amount_cents + record.other_amount_cents;
             return (
@@ -1815,7 +1820,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
               </article>
             );
           })}
-        </div>
+        </div>}
       </section>
       {followUpToComplete && <FollowUpDialog record={followUpToComplete} onClose={() => setFollowUpToComplete(null)} onCompleted={(updated) => {
         setServiceRecords((current) => current.map((record) => record.id === updated.id ? updated : record));
@@ -2146,7 +2151,8 @@ function ServiceRecordForm({ customer, onClose, onSave }: {
       <form className="stack-form service-form" onSubmit={(event) => void submit(event)}>
         {error && <div className="notice error-notice" role="alert">{error}</div>}
         <label>到店时间<input type="datetime-local" required value={serviceDate} onChange={(event) => setServiceDate(event.target.value)} /></label>
-        <label>本次服务项目<input value={serviceName} onChange={(event) => setServiceName(event.target.value)} placeholder="例如：剪发、烫发、补染" /></label>
+        <label>本次服务项目<input value={serviceName} onChange={(event) => setServiceName(event.target.value)} placeholder="例如：剪发、烫发、染发、护理" /></label>
+        <p className="settings-note">项目天数只识别“剪发、烫发、染发、护理、其他”标准名称或对应金额；多个项目请用顿号分隔。</p>
         <div className="service-amount-grid">
           {serviceAmountFields.map(({ key, label }) => (
             <label key={key}>{label}（元）<input type="number" inputMode="decimal" min="0" step="0.01" value={amounts[key]} onChange={(event) => setAmounts((current) => ({ ...current, [key]: event.target.value }))} placeholder="选填" /></label>

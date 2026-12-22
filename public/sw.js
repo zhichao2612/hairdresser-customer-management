@@ -1,6 +1,20 @@
 const CACHE_NAME = "customer-workbench-v2";
 const APP_SHELL = ["/", "/index.html", "/manifest.webmanifest", "/app-icon.svg", "/app-icon-192.png", "/app-icon-512.png", "/favicon.svg"];
 
+function cacheSuccessfulResponse(event, request, responsePromise) {
+  event.waitUntil(responsePromise.then((response) => {
+    if (!response || !response.ok) return;
+    try {
+      const copy = response.clone();
+      return caches.open(CACHE_NAME)
+        .then((cache) => cache.put(request, copy))
+        .catch((error) => console.error("Service worker cache update failed", error));
+    } catch (error) {
+      console.error("Service worker cache update failed", error);
+    }
+  }, () => {}));
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
@@ -29,28 +43,16 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
 
   if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request).then((response) => {
-        const copy = response.clone();
-        void caches.open(CACHE_NAME).then((cache) => cache.put("/index.html", copy));
-        return response;
-      }).catch(async () => (await caches.match("/index.html")) || Response.error())
-    );
+    const responsePromise = fetch(request);
+    cacheSuccessfulResponse(event, "/index.html", responsePromise);
+    event.respondWith(responsePromise.catch(async () => (await caches.match("/index.html")) || Response.error()));
     return;
   }
 
   if (!(/\.(?:js|css|svg|png|woff2)$/.test(url.pathname) || url.pathname === "/manifest.webmanifest")) return;
 
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (response.ok) {
-          const copy = response.clone();
-          void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-        }
-        return response;
-      });
-    })
-  );
+  const cachedPromise = caches.match(request);
+  const networkPromise = cachedPromise.then((cached) => cached ? null : fetch(request));
+  cacheSuccessfulResponse(event, request, networkPromise);
+  event.respondWith(cachedPromise.then((cached) => cached || networkPromise));
 });

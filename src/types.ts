@@ -59,6 +59,46 @@ export interface ServiceRecord {
 
 export type NewServiceRecord = Omit<ServiceRecord, "id" | "user_id" | "customer_id" | "created_at">;
 
+export interface ReminderServiceRecord {
+  customer_id: string;
+  service_date: string;
+  haircut_amount_cents: number;
+  perm_amount_cents: number;
+  color_amount_cents: number;
+  care_amount_cents: number;
+  follow_up_at: string | null;
+}
+
+export type AppointmentStatus = "pending" | "confirmed" | "arrived" | "in_service" | "completed" | "cancelled" | "rescheduled" | "no_show";
+
+export interface Appointment {
+  id: string;
+  user_id: string;
+  customer_id: string | null;
+  customer_name: string;
+  starts_at: string;
+  ends_at: string;
+  services: string[];
+  status: AppointmentStatus;
+  special_request: string | null;
+  note: string | null;
+  actual_arrived_at: string | null;
+  cancelled_at: string | null;
+  no_show_at: string | null;
+  status_changed_at: string;
+  created_at: string;
+}
+
+export interface NewAppointment {
+  customer_id: string;
+  customer_name: string;
+  starts_at: string;
+  ends_at: string;
+  services: string[];
+  special_request: string | null;
+  note: string | null;
+}
+
 export type LedgerKind = "recharge" | "charge";
 export type PaymentMethod = "member_balance" | "cash" | "wechat" | "other" | "manual";
 
@@ -71,3 +111,17 @@ export interface VoicePreview {
   amountCents: number;
   sourceText: string;
 }
+
+export type VoiceCommand =
+  | {
+    type: "create_customer";
+    fullName: string;
+    discountPercent: number | null;
+    rechargeAmountCents: number | null;
+    sourceText: string;
+  }
+  | {
+    type: "overdue_customers";
+    days: number | null;
+    sourceText: string;
+  };

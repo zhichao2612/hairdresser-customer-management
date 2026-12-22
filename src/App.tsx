@@ -1,19 +1,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { applyLedgerTransaction, createCustomer, createServiceRecord, getPendingLedgerTransaction, loadCustomers, loadServiceRecords, updateCustomer } from "./data";
-import { formatMoney, parseAmountToCents, parseChargeCommand } from "./logic";
+import type { PendingTransaction } from "./db";
+import { applyLedgerTransaction, createAppointment, createCustomer, createServiceRecord, getPendingLedgerTransaction, loadAppointmentsForDay, loadCustomerAppointments, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
+import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
-import type { Customer, LedgerKind, NewCustomer, NewServiceRecord, PaymentMethod, ServiceRecord, VoicePreview } from "./types";
+import type { Appointment, AppointmentStatus, Customer, LedgerKind, NewAppointment, NewCustomer, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
 
-type Page = "home" | "customers" | "voice" | "appointments" | "settings";
+type Page = "home" | "customers" | "voice" | "appointments" | "invites" | "settings";
 
 const pageNames: Record<Page, string> = {
   home: "工作台",
   customers: "顾客",
   voice: "语音助手",
   appointments: "预约",
+  invites: "待邀约",
   settings: "我的"
 };
+
+const reminderCategories = [
+  { key: "haircut", label: "剪发" },
+  { key: "perm", label: "烫发" },
+  { key: "color", label: "染发" },
+  { key: "care", label: "护理" }
+] as const;
+type ReminderCategory = typeof reminderCategories[number]["key"];
+type ReminderRules = Record<ReminderCategory, string>;
+const emptyReminderRules: ReminderRules = { haircut: "", perm: "", color: "", care: "" };
 
 const serviceAmountFields = [
   { key: "haircut_amount_cents", label: "剪发金额" },
@@ -23,6 +35,41 @@ const serviceAmountFields = [
   { key: "other_amount_cents", label: "其他金额" }
 ] as const;
 type ServiceAmountKey = typeof serviceAmountFields[number]["key"];
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  readonly length: number;
+  readonly isFinal: boolean;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  readonly results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorLike {
+  readonly error: string;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorLike) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+type SpeechRecognitionWindow = Window & {
+  SpeechRecognition?: SpeechRecognitionConstructor;
+  webkitSpeechRecognition?: SpeechRecognitionConstructor;
+};
 
 function daysSince(date: string | null): number | null {
   if (!date) return null;
@@ -60,11 +107,29 @@ function App() {
   const [selected, setSelected] = useState<Customer | null>(null);
   const [showNewCustomer, setShowNewCustomer] = useState(false);
   const [showEditCustomer, setShowEditCustomer] = useState(false);
+  const [customerPrefill, setCustomerPrefill] = useState<Partial<Pick<NewCustomer, "full_name" | "discount_percent">>>({});
+  const [pendingVoiceRechargeCents, setPendingVoiceRechargeCents] = useState<number | null>(null);
+  const [initialTransactionAmountCents, setInitialTransactionAmountCents] = useState<number | null>(null);
+  const [initialTransactionDiscountPercent, setInitialTransactionDiscountPercent] = useState<number | null>(null);
+  const [initialTransactionNote, setInitialTransactionNote] = useState("");
   const [transactionKind, setTransactionKind] = useState<LedgerKind | null>(null);
+  const [showVoiceCapture, setShowVoiceCapture] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [speechMessage, setSpeechMessage] = useState("");
   const [voiceText, setVoiceText] = useState("");
   const [voicePreview, setVoicePreview] = useState<VoicePreview | null>(null);
   const [voiceAttempted, setVoiceAttempted] = useState(false);
+  const [inviteDays, setInviteDays] = useState<number | null>(null);
+  const [appointmentPrefillId, setAppointmentPrefillId] = useState<string | null>(null);
+  const [openAppointmentOnNavigation, setOpenAppointmentOnNavigation] = useState(false);
+  const [reminderRules, setReminderRules] = useState<ReminderRules>(emptyReminderRules);
+  const [reminderRulesOwner, setReminderRulesOwner] = useState<string | null>(null);
   const [toast, setToast] = useState("");
+  const speechRecognition = useRef<SpeechRecognitionLike | null>(null);
+  const speechTranscript = useRef("");
+  const speechFailed = useRef(false);
+  const speechCancelled = useRef(false);
+  const speechStopRequested = useRef(false);
   const scrollPositions = useRef<Partial<Record<Page, number>>>({});
 
   const refreshCustomers = useCallback(async () => {
@@ -116,6 +181,46 @@ function App() {
   }, [toast]);
 
   useEffect(() => {
+    const userId = session?.user.id;
+    if (!userId) return;
+    setReminderRulesOwner(null);
+    try {
+      const saved = localStorage.getItem(`zhichao-reminder-rules:${userId}`);
+      if (!saved) {
+        setReminderRules(emptyReminderRules);
+      } else {
+        const parsed: unknown = JSON.parse(saved);
+        if (!parsed || typeof parsed !== "object") throw new Error("提醒设置格式无效。");
+        const record = parsed as Record<string, unknown>;
+        const validated = { ...emptyReminderRules };
+        for (const { key } of reminderCategories) {
+          const value = record[key];
+          if (typeof value === "string" && (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 3650 || value === "")) {
+            validated[key] = value;
+          } else if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 3650) {
+            validated[key] = String(value);
+          }
+        }
+        setReminderRules(validated);
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "无法读取提醒设置。");
+      setReminderRules(emptyReminderRules);
+    }
+    setReminderRulesOwner(userId);
+  }, [session?.user.id]);
+
+  useEffect(() => {
+    const userId = session?.user.id;
+    if (!userId || reminderRulesOwner !== userId) return;
+    try {
+      localStorage.setItem(`zhichao-reminder-rules:${userId}`, JSON.stringify(reminderRules));
+    } catch {
+      setError("无法保存本机提醒设置，请检查浏览器存储空间。");
+    }
+  }, [reminderRules, reminderRulesOwner, session?.user.id]);
+
+  useEffect(() => {
     window.scrollTo(0, selected ? 0 : scrollPositions.current[page] ?? 0);
   }, [page, selected?.id]);
 
@@ -128,6 +233,13 @@ function App() {
   function openCustomer(customer: Customer) {
     if (!selected) scrollPositions.current[page] = window.scrollY;
     setSelected(customer);
+  }
+
+  function openAppointmentForCustomer(customerId: string) {
+    setAppointmentPrefillId(customerId);
+    setOpenAppointmentOnNavigation(true);
+    setSelected(null);
+    setPage("appointments");
   }
 
   const filteredCustomers = useMemo(() => {
@@ -144,9 +256,20 @@ function App() {
       const customer = await createCustomer(input);
       setCustomers((current) => [customer, ...current]);
       setShowNewCustomer(false);
-      setToast("顾客档案已保存");
+      setCustomerPrefill({});
+      const rechargeAmountCents = pendingVoiceRechargeCents;
+      setPendingVoiceRechargeCents(null);
+      if (rechargeAmountCents !== null) {
+        setSelected(customer);
+        setInitialTransactionAmountCents(rechargeAmountCents);
+        setTransactionKind("recharge");
+        setToast("会员资料已保存，请核对续费金额并确认记账");
+      } else {
+        setToast("顾客档案已保存");
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "保存顾客失败。");
+      throw reason;
     }
   }
 
@@ -161,17 +284,18 @@ function App() {
       setToast("顾客资料已更新");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "修改顾客资料失败。");
+      throw reason;
     }
   }
 
-  async function handleTransaction(kind: LedgerKind, amountCents: number, paymentMethod: PaymentMethod, note: string, idempotencyKey: string, confirmDuplicate: boolean) {
+  async function handleTransaction(kind: LedgerKind, amountCents: number, paymentMethod: PaymentMethod, note: string, idempotencyKey: string, confirmDuplicate: boolean, updateDiscount: boolean, discountPercent: number | null, originalAmountCents: number | null, appliedDiscountPercent: number | null) {
     if (!selected) return;
     try {
-      const balance = await applyLedgerTransaction(selected.id, kind, amountCents, paymentMethod, note, idempotencyKey, confirmDuplicate);
-      const updated = { ...selected, balance_cents: balance };
+      const result = await applyLedgerTransaction(selected.id, kind, amountCents, paymentMethod, note, idempotencyKey, confirmDuplicate, updateDiscount, discountPercent, originalAmountCents, appliedDiscountPercent);
+      const updated = { ...selected, balance_cents: result.balanceCents, discount_percent: result.discountPercent };
       setSelected(updated);
       setCustomers((current) => current.map((customer) => customer.id === updated.id ? updated : customer));
-      setTransactionKind(null);
+      closeTransaction();
       setError("");
       setToast(kind === "charge" ? "消费流水已核验并记账" : "充值流水已核验并记账");
     } catch (reason) {
@@ -180,21 +304,199 @@ function App() {
     }
   }
 
-  async function handleVoiceConfirm() {
-    if (!voicePreview) return;
-    const matches = customers.filter((customer) =>
-      [customer.full_name, customer.wechat_name, customer.wechat_note]
-        .some((value) => value?.trim() === voicePreview.customerName)
-    );
-    if (matches.length !== 1) {
-      setError(matches.length > 1
-        ? "匹配到多位顾客，请先进入顾客档案手动确认。"
-        : "没有找到唯一匹配的顾客，请检查姓名或微信名称。");
+  function runVoiceCommand(text: string) {
+    const command: VoiceCommand | null = parseVoiceCommand(text);
+    if (command?.type === "create_customer") {
+      openNewCustomerFromVoice(command);
       return;
     }
-    openCustomer(matches[0]);
-    setError("当前语音功能仅生成记账预览；服务档案、回访与邀约联动尚未开发，因此不会执行扣款。请使用顾客档案中的消费操作记账。");
+    if (command?.type === "overdue_customers") {
+      openInvitePage(command.days);
+      return;
+    }
+    const preview = parseChargeCommand(text);
+    if (preview) {
+      setVoiceText(text);
+      setVoicePreview(preview);
+      setVoiceAttempted(true);
+      continueWithVoiceCharge(preview);
+      return;
+    }
+    setSpeechMessage("识别完成，但暂时不能安全识别这条指令。可以修改文字后重试，或使用文字助手。");
   }
+
+  function continueWithVoiceCharge(preview: VoicePreview) {
+    const matches = customers.filter((customer) =>
+      [customer.full_name, customer.wechat_name, customer.wechat_note]
+        .some((value) => value?.trim() === preview.customerName)
+    );
+    if (matches.length !== 1) {
+      setSpeechMessage(matches.length > 1
+        ? "匹配到多位同名顾客，请先从顾客列表选择正确的会员。"
+        : "没有找到这位顾客，请检查姓名后再试。");
+      return;
+    }
+    setSelected(matches[0]);
+    setInitialTransactionAmountCents(preview.originalCents);
+    setInitialTransactionDiscountPercent(preview.discountPercent);
+    setInitialTransactionNote(preview.serviceName);
+    setTransactionKind("charge");
+    setShowVoiceCapture(false);
+    setToast("请核对原价、折扣、折后金额和余额变化后确认");
+  }
+
+  function handleVoiceConfirm() {
+    if (!voicePreview) return;
+    continueWithVoiceCharge(voicePreview);
+  }
+
+  function closeTransaction() {
+    setTransactionKind(null);
+    setInitialTransactionAmountCents(null);
+    setInitialTransactionDiscountPercent(null);
+    setInitialTransactionNote("");
+  }
+
+  function resetVoiceTransactionPrefill() {
+    setInitialTransactionDiscountPercent(null);
+    setInitialTransactionNote("");
+  }
+
+  function handleChargeFromCustomer() {
+    resetVoiceTransactionPrefill();
+    setTransactionKind("charge");
+  }
+
+  function handleRechargeFromCustomer() {
+    resetVoiceTransactionPrefill();
+    setTransactionKind("recharge");
+  }
+
+  function openVoiceCapture() {
+    setSpeechMessage("");
+    setVoiceText("");
+    setShowVoiceCapture(true);
+  }
+
+  function closeVoiceCapture() {
+    cancelSpeechRecognition();
+    setShowVoiceCapture(false);
+  }
+
+  function showVoiceTextAssistant() {
+    cancelSpeechRecognition();
+    setShowVoiceCapture(false);
+    setPage("voice");
+  }
+
+  function openInvitePage(days: number | null) {
+    setInviteDays(days);
+    setShowVoiceCapture(false);
+    setSelected(null);
+    setPage("invites");
+    setToast(days ? `正在查找超过 ${days} 天未到店的顾客` : "正在查找待邀约顾客");
+  }
+
+  function openNewCustomerFromVoice(command: Extract<VoiceCommand, { type: "create_customer" }>) {
+    setCustomerPrefill({ full_name: command.fullName, discount_percent: command.discountPercent });
+    setPendingVoiceRechargeCents(command.rechargeAmountCents);
+    setShowVoiceCapture(false);
+    setSelected(null);
+    setPage("customers");
+    setShowNewCustomer(true);
+    setToast("已识别会员资料，请检查姓名、折扣后再保存");
+  }
+
+  function startSpeechRecognition() {
+    if (speechRecognition.current) return;
+    const SpeechRecognition = (window as SpeechRecognitionWindow).SpeechRecognition
+      ?? (window as SpeechRecognitionWindow).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setSpeechMessage("此浏览器暂不支持按住说话，请使用键盘上的麦克风听写。");
+      return;
+    }
+    speechTranscript.current = "";
+    speechFailed.current = false;
+    speechCancelled.current = false;
+    speechStopRequested.current = false;
+    setSpeechMessage("正在听，请说话，松开后识别");
+    const recognition = new SpeechRecognition();
+    recognition.lang = "zh-CN";
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.onresult = (event) => {
+      const transcript: string[] = [];
+      for (let index = 0; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        if (result?.[0]?.transcript) transcript.push(result[0].transcript);
+      }
+      speechTranscript.current = transcript.join("");
+      setVoiceText(speechTranscript.current);
+    };
+    recognition.onerror = (event) => {
+      speechFailed.current = true;
+      const message = event.error === "not-allowed" || event.error === "service-not-allowed"
+        ? "麦克风权限未开启，请在 iPhone 设置或 Safari 网站设置中允许麦克风。"
+        : event.error === "no-speech"
+          ? "没有听到语音，请按住按钮再说一次。"
+          : `语音识别暂不可用（${event.error}），可使用键盘听写。`;
+      setSpeechMessage(message);
+      setIsListening(false);
+    };
+    recognition.onend = () => {
+      speechRecognition.current = null;
+      speechStopRequested.current = false;
+      setIsListening(false);
+      const transcript = speechTranscript.current.trim();
+      if (speechFailed.current || speechCancelled.current) return;
+      if (!transcript) {
+        setSpeechMessage("没有识别到内容，请按住按钮再说一次。");
+        return;
+      }
+      setSpeechMessage("识别完成，正在整理指令…");
+      runVoiceCommand(transcript);
+    };
+    speechRecognition.current = recognition;
+    setIsListening(true);
+    try {
+      recognition.start();
+    } catch (reason) {
+      speechRecognition.current = null;
+      setIsListening(false);
+      setSpeechMessage(reason instanceof Error ? reason.message : "无法启动语音识别，请检查麦克风权限。");
+    }
+  }
+
+  function stopSpeechRecognition() {
+    if (!speechRecognition.current || speechStopRequested.current) return;
+    speechStopRequested.current = true;
+    setSpeechMessage("正在整理语音…");
+    speechRecognition.current.stop();
+  }
+
+  function cancelSpeechRecognition() {
+    speechCancelled.current = true;
+    stopSpeechRecognition();
+  }
+
+  useEffect(() => {
+    if (!isListening) return;
+    const stop = () => stopSpeechRecognition();
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+    return () => {
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+    };
+  }, [isListening]);
+
+  useEffect(() => () => {
+    speechCancelled.current = true;
+    if (speechRecognition.current && !speechStopRequested.current) {
+      speechStopRequested.current = true;
+      speechRecognition.current.stop();
+    }
+  }, []);
 
   if (isSupabaseConfigured && !authReady) return <LoadingScreen />;
   if (isSupabaseConfigured && !session) {
@@ -226,8 +528,9 @@ function App() {
             readOnly={!isSupabaseConfigured || offline}
             onBack={() => setSelected(null)}
             onEdit={() => setShowEditCustomer(true)}
-            onRecharge={() => setTransactionKind("recharge")}
-            onCharge={() => setTransactionKind("charge")}
+            onAppointment={() => openAppointmentForCustomer(selected.id)}
+            onRecharge={handleRechargeFromCustomer}
+            onCharge={handleChargeFromCustomer}
             onServiceSaved={(record) => {
               const lastVisit = selected.last_visit_at && Date.parse(selected.last_visit_at) > Date.parse(record.service_date)
                 ? selected.last_visit_at
@@ -261,11 +564,30 @@ function App() {
                 onConfirm={() => void handleVoiceConfirm()}
               />
             )}
-            {page === "appointments" && <ComingSoonPage title="预约日程" detail="日历、时间冲突检查和预约状态正在开发中。" />}
+            {page === "appointments" && (
+              <AppointmentsPage
+                customers={customers}
+                readOnly={!isSupabaseConfigured || offline}
+                initialCustomerId={appointmentPrefillId}
+                openComposer={openAppointmentOnNavigation}
+                onComposerClosed={() => { setOpenAppointmentOnNavigation(false); setAppointmentPrefillId(null); }}
+              />
+            )}
+            {page === "invites" && (
+              <InvitesPage
+                customers={customers}
+                commandDays={inviteDays}
+                reminderRules={reminderRules}
+                readOnly={!isSupabaseConfigured || offline}
+                onSelect={openCustomer}
+              />
+            )}
             {page === "settings" && (
               <SettingsPage
                 configured={isSupabaseConfigured}
                 email={session?.user.email ?? null}
+                reminderRules={reminderRules}
+                onReminderRuleChange={(category, value) => setReminderRules((current) => ({ ...current, [category]: value }))}
                 onSignOut={() => void supabase?.auth.signOut()}
               />
             )}
@@ -274,11 +596,22 @@ function App() {
       </main>
 
       <nav className="bottom-nav" aria-label="主导航">
-        {(["home", "customers", "voice", "appointments", "settings"] as Page[]).map((item) => (
+        {(["home", "customers", "voice", "appointments", "invites", "settings"] as Page[]).map((item) => (
           <button
             key={item}
             className={`nav-item ${page === item && !selected ? "active" : ""} ${item === "voice" ? "voice-nav" : ""}`}
-            onClick={() => navigateTo(item)}
+            onClick={() => {
+              if (item === "voice") {
+                openVoiceCapture();
+              } else {
+                if (item === "invites") setInviteDays(null);
+                if (item === "appointments") {
+                  setAppointmentPrefillId(null);
+                  setOpenAppointmentOnNavigation(false);
+                }
+                navigateTo(item);
+              }
+            }}
           >
             <span className="nav-icon" aria-hidden="true">{navIcons[item]}</span>
             <span>{pageNames[item]}</span>
@@ -286,15 +619,64 @@ function App() {
         ))}
       </nav>
 
-      {showNewCustomer && <CustomerForm onClose={() => setShowNewCustomer(false)} onSave={handleNewCustomer} />}
-      {showEditCustomer && selected && <CustomerForm initialCustomer={selected} onClose={() => setShowEditCustomer(false)} onSave={handleUpdateCustomer} />}
+      {showNewCustomer && <CustomerForm
+        prefill={customerPrefill}
+        readOnly={!isSupabaseConfigured || offline}
+        onClose={() => {
+          setShowNewCustomer(false);
+          setCustomerPrefill({});
+          setPendingVoiceRechargeCents(null);
+        }}
+        onSave={handleNewCustomer}
+      />}
+      {showEditCustomer && selected && <CustomerForm initialCustomer={selected} readOnly={!isSupabaseConfigured || offline} onClose={() => setShowEditCustomer(false)} onSave={handleUpdateCustomer} />}
       {transactionKind && selected && (
         <TransactionForm
           kind={transactionKind}
           customer={selected}
-          onClose={() => setTransactionKind(null)}
-          onSubmit={(amount, paymentMethod, note, key, confirmDuplicate, kind) => handleTransaction(kind, amount, paymentMethod, note, key, confirmDuplicate)}
+          readOnly={!isSupabaseConfigured || offline}
+          initialAmountCents={initialTransactionAmountCents}
+          initialDiscountPercent={transactionKind === "charge" ? initialTransactionDiscountPercent : null}
+          initialNote={initialTransactionNote}
+          onClose={closeTransaction}
+          onSubmit={(amount, paymentMethod, note, key, confirmDuplicate, kind, updateDiscount, discountPercent, originalAmount, appliedDiscount) => handleTransaction(kind, amount, paymentMethod, note, key, confirmDuplicate, updateDiscount, discountPercent, originalAmount, appliedDiscount)}
         />
+      )}
+      {showVoiceCapture && (
+        <Modal title="语音助手" onClose={closeVoiceCapture}>
+          <div className="voice-capture">
+            <p className="muted">按住下面的按钮说话，松开后识别。识别结果会先填入表单，保存会员或扣款前仍需你确认。</p>
+            <button
+              className={`push-to-talk ${isListening ? "recording" : ""}`}
+              onPointerDown={(event) => { event.preventDefault(); startSpeechRecognition(); }}
+              onPointerUp={stopSpeechRecognition}
+              onPointerCancel={stopSpeechRecognition}
+              onKeyDown={(event) => {
+                if (event.key === " " || event.key === "Enter") {
+                  event.preventDefault();
+                  startSpeechRecognition();
+                }
+              }}
+              onKeyUp={(event) => {
+                if (event.key === " " || event.key === "Enter") stopSpeechRecognition();
+              }}
+              onBlur={stopSpeechRecognition}
+              onContextMenu={(event) => event.preventDefault()}
+              aria-label="按住说话，松开停止"
+            >
+              <span>{isListening ? "●" : "🎙"}</span>
+              <strong>{isListening ? "正在听…松开结束" : "按住说话"}</strong>
+            </button>
+            <div className="speech-status" aria-live="polite">{speechMessage || "例如：帮我新增会员，小张，充值 5000 元，六折"}</div>
+            {!isListening && (
+              <>
+                <label className="speech-transcript">识别文字或使用键盘听写<textarea rows={3} value={voiceText} onChange={(event) => setVoiceText(event.target.value)} placeholder="例如：新增会员小张，充值5000元，六折" /></label>
+                <button className="primary-button wide-button" disabled={!voiceText.trim()} onClick={() => runVoiceCommand(voiceText)}>按这段文字继续</button>
+              </>
+            )}
+            <button className="text-button centered" onClick={showVoiceTextAssistant}>切换到文字助手</button>
+          </div>
+        </Modal>
       )}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
@@ -306,6 +688,7 @@ const navIcons: Record<Page, string> = {
   customers: "♙",
   voice: "●",
   appointments: "▦",
+  invites: "♡",
   settings: "⋯"
 };
 
@@ -418,7 +801,7 @@ function HomePage({ customers, onOpenCustomers, onSelect }: {
           <button className="recent-customer" key={customer.id} onClick={() => onSelect(customer)}>
             <Initial name={customer.full_name} />
             <span className="recent-main"><strong>{customer.full_name}</strong><small>{customer.wechat_name || "未填写微信名称"} · {daysSince(customer.last_visit_at)} 天前</small></span>
-            <span className="recent-trailing">{customer.discount_percent !== null ? `${customer.discount_percent}折` : "原价"}<b>›</b></span>
+            <span className="recent-trailing">{customer.discount_percent !== null ? `${customer.discount_percent / 10}折` : "原价"}<b>›</b></span>
           </button>
         )) : <EmptyState title="还没有顾客资料" detail="添加顾客后，这里会显示最近到店情况。" />}
       </div>
@@ -457,7 +840,7 @@ function CustomersPage({ customers, search, onSearch, onSelect, readOnly, onAdd 
           <button className="customer-row" key={customer.id} onClick={() => onSelect(customer)}>
             <Initial name={customer.full_name} />
             <span className="customer-main"><strong>{customer.full_name}</strong><small>{customer.wechat_name || customer.wechat_note || "暂无微信备注"}</small></span>
-            <span className="customer-meta"><strong>{customer.discount_percent !== null ? `${customer.discount_percent}折` : "原价"}</strong><small>余额 {formatMoney(customer.balance_cents)}</small></span>
+            <span className="customer-meta"><strong>{customer.discount_percent !== null ? `${customer.discount_percent / 10}折` : "原价"}</strong><small>余额 {formatMoney(customer.balance_cents)}</small></span>
             <span className="chevron">›</span>
           </button>
         ))}
@@ -467,11 +850,329 @@ function CustomersPage({ customers, search, onSearch, onSelect, readOnly, onAdd 
   );
 }
 
-function CustomerDetail({ customer, readOnly, onBack, onEdit, onRecharge, onCharge, onServiceSaved }: {
+function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect }: {
+  customers: Customer[];
+  commandDays: number | null;
+  reminderRules: ReminderRules;
+  readOnly: boolean;
+  onSelect: (customer: Customer) => void;
+}) {
+  const [records, setRecords] = useState<ReminderServiceRecord[]>([]);
+  const [loadingRecords, setLoadingRecords] = useState(true);
+  const [error, setError] = useState("");
+  const [discountFilter, setDiscountFilter] = useState("all");
+
+  useEffect(() => {
+    let active = true;
+    if (readOnly) {
+      setRecords([]);
+      setLoadingRecords(false);
+      return () => { active = false; };
+    }
+    setLoadingRecords(true);
+    setError("");
+    void loadReminderServiceRecords().then((items) => {
+      if (active) setRecords(items);
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : "读取邀约记录失败。");
+    }).finally(() => {
+      if (active) setLoadingRecords(false);
+    });
+    return () => { active = false; };
+  }, [readOnly]);
+
+  const latestCategoryVisit = useMemo(() => {
+    const latest = new Map<string, Partial<Record<ReminderCategory, string>>>();
+    for (const record of records) {
+      const customerDates = latest.get(record.customer_id) ?? {};
+      for (const category of reminderCategories) {
+        const amount = record[`${category.key}_amount_cents` as keyof ReminderServiceRecord];
+        if (typeof amount !== "number" || amount <= 0) continue;
+        const current = customerDates[category.key];
+        if (!current || Date.parse(record.service_date) > Date.parse(current)) {
+          customerDates[category.key] = record.service_date;
+        }
+      }
+      latest.set(record.customer_id, customerDates);
+    }
+    return latest;
+  }, [records]);
+
+  const dueCustomers = useMemo(() => {
+    const due: { customer: Customer; reasons: string[] }[] = [];
+    for (const customer of customers) {
+      const reasons: string[] = [];
+      if (commandDays !== null) {
+        const age = daysSince(customer.last_visit_at);
+        if (age !== null && age > commandDays) reasons.push(`超过 ${commandDays} 天未到店`);
+      } else {
+        const categoryDates = latestCategoryVisit.get(customer.id);
+        for (const category of reminderCategories) {
+          const threshold = Number(reminderRules[category.key]);
+          const visitDate = categoryDates?.[category.key];
+          const age = daysSince(visitDate ?? null);
+          if (Number.isInteger(threshold) && threshold > 0 && age !== null && age > threshold) {
+            reasons.push(`${category.label}已超过 ${threshold} 天`);
+          }
+        }
+        for (const record of records) {
+          if (record.customer_id === customer.id && record.follow_up_at && Date.parse(record.follow_up_at) <= Date.now()) {
+            reasons.push(`计划回访（${new Date(record.follow_up_at).toLocaleDateString("zh-CN")}）`);
+          }
+        }
+      }
+      if (reasons.length) due.push({ customer, reasons: [...new Set(reasons)] });
+    }
+    return due;
+  }, [commandDays, customers, latestCategoryVisit, records, reminderRules]);
+
+  const discountOptions = [...new Set(customers.map((customer) => customer.discount_percent))]
+    .sort((a, b) => (a ?? 101) - (b ?? 101));
+  const filteredDueCustomers = dueCustomers.filter(({ customer }) => {
+    if (discountFilter === "all") return true;
+    if (discountFilter === "none") return customer.discount_percent === null;
+    return customer.discount_percent === Number(discountFilter);
+  });
+
+  return (
+    <section className="page-section">
+      <p className="eyebrow">CUSTOMER FOLLOW-UP</p>
+      <h1>待邀约与回访</h1>
+      <p className="muted">{commandDays !== null ? `语音筛选：超过 ${commandDays} 天未到店` : "按服务项目周期和已到期回访计划筛选"}</p>
+      <label className="invite-filter">按会员折扣筛选
+        <select value={discountFilter} onChange={(event) => setDiscountFilter(event.target.value)}>
+          <option value="all">全部折扣</option>
+          {discountOptions.map((discount) => <option key={discount === null ? "none" : discount} value={discount === null ? "none" : String(discount)}>
+            {discount === null ? "未设置折扣" : `${discount / 10} 折`}
+          </option>)}
+        </select>
+      </label>
+      {readOnly && <div className="notice neutral-notice">需要联网并应用数据库迁移后，才能查看真实邀约名单。</div>}
+      {error && <div className="notice error-notice" role="alert">{error}</div>}
+      {!readOnly && loadingRecords && <div className="loading-line">正在计算邀约名单…</div>}
+      {!readOnly && !loadingRecords && !error && (
+        <div className="customer-stack invite-list">
+          {filteredDueCustomers.map(({ customer, reasons }) => (
+            <button className="customer-row" key={customer.id} onClick={() => onSelect(customer)}>
+              <Initial name={customer.full_name} />
+              <span className="customer-main"><strong>{customer.full_name}</strong><small>{reasons.join(" · ")}</small></span>
+              <span className="customer-meta"><strong>{customer.discount_percent === null ? "原价" : `${customer.discount_percent / 10}折`}</strong><small>{customer.last_visit_at ? `${daysSince(customer.last_visit_at)} 天前到店` : "暂无到店记录"}</small></span>
+              <span className="chevron">›</span>
+            </button>
+          ))}
+          {!filteredDueCustomers.length && <EmptyState title="暂时没有符合条件的顾客" detail="可在“我的”中设置各项目提醒天数，或调整折扣筛选。" />}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function AppointmentsPage({ customers, readOnly, initialCustomerId, openComposer, onComposerClosed }: {
+  customers: Customer[];
+  readOnly: boolean;
+  initialCustomerId: string | null;
+  openComposer: boolean;
+  onComposerClosed: () => void;
+}) {
+  const [day, setDay] = useState(localDateInput());
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [loadingAppointments, setLoadingAppointments] = useState(true);
+  const [error, setError] = useState("");
+  const [showForm, setShowForm] = useState(false);
+  const [updatingAppointmentId, setUpdatingAppointmentId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (openComposer && !loadingAppointments) setShowForm(true);
+  }, [openComposer, loadingAppointments]);
+
+  useEffect(() => {
+    let active = true;
+    if (readOnly) {
+      setAppointments([]);
+      setLoadingAppointments(false);
+      return () => { active = false; };
+    }
+    setLoadingAppointments(true);
+    setError("");
+    void loadAppointmentsForDay(day).then((items) => {
+      if (active) setAppointments(items);
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : "读取预约失败。");
+    }).finally(() => {
+      if (active) setLoadingAppointments(false);
+    });
+    return () => { active = false; };
+  }, [day, readOnly]);
+
+  async function saveAppointment(input: NewAppointment) {
+    const appointment = await createAppointment(input);
+    const appointmentDay = localDateInput(new Date(appointment.starts_at));
+    if (appointmentDay === day) {
+      setAppointments((current) => [...current, appointment].sort((a, b) => a.starts_at.localeCompare(b.starts_at)));
+    } else {
+      setDay(appointmentDay);
+    }
+    setShowForm(false);
+    onComposerClosed();
+    setError("");
+  }
+
+  async function changeStatus(appointment: Appointment, status: AppointmentStatus) {
+    setUpdatingAppointmentId(appointment.id);
+    try {
+      const updated = await updateAppointmentStatus(appointment.id, status, appointment.status);
+      setAppointments((current) => current.map((item) => item.id === updated.id ? updated : item));
+      setError("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "更新预约状态失败。");
+    } finally {
+      setUpdatingAppointmentId(null);
+    }
+  }
+
+  return (
+    <section className="page-section">
+      <p className="eyebrow">APPOINTMENT BOOK</p>
+      <div className="page-title-row"><div><h1>预约日程</h1><p className="muted">每天 10:00–21:00 · 同一时段可预约多位顾客</p></div>
+        <button className="primary-button add-button" disabled={readOnly || !customers.length || loadingAppointments} onClick={() => setShowForm(true)}>＋ 预约</button>
+      </div>
+      <label className="appointment-date-filter">查看日期<input type="date" value={day} onChange={(event) => setDay(event.target.value)} /></label>
+      {readOnly && <div className="notice neutral-notice">连接 Supabase 并应用预约迁移后，可以保存和查看预约记录。</div>}
+      {!readOnly && !customers.length && <div className="notice neutral-notice">请先添加顾客资料，再为会员预约。</div>}
+      {error && <div className="notice error-notice" role="alert">{error}<button onClick={() => setError("")}>知道了</button></div>}
+      {!readOnly && loadingAppointments && <div className="loading-line">正在读取当天预约…</div>}
+      {!readOnly && !loadingAppointments && !error && (
+        <div className="appointment-list">
+          {appointments.map((appointment) => {
+            const start = new Date(appointment.starts_at);
+            const end = new Date(appointment.ends_at);
+            const arrivalDifference = appointment.actual_arrived_at
+              ? Math.round((Date.parse(appointment.actual_arrived_at) - Date.parse(appointment.starts_at)) / 60000)
+              : null;
+            const arrivalTiming = appointment.actual_arrived_at
+              ? appointmentArrivalTiming(appointment.starts_at, appointment.actual_arrived_at)
+              : null;
+            const arrivalText = arrivalDifference === null ? null
+              : arrivalTiming === "early" ? `提前 ${Math.abs(arrivalDifference)} 分钟`
+                : arrivalTiming === "late" ? `迟到 ${arrivalDifference} 分钟` : "准时到店";
+            return (
+              <article className={`appointment-card ${appointment.status === "cancelled" || appointment.status === "no_show" ? "appointment-closed" : ""}`} key={appointment.id}>
+                <div className="appointment-time"><strong>{start.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</strong><span>至 {end.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</span></div>
+                <div className="appointment-info">
+                  <strong>{appointment.customer_name}</strong>
+                  <small>{appointment.services.join("、") || "服务项目未填写"} · {appointmentStatusLabels[appointment.status]}</small>
+                  {(appointment.special_request || appointment.note) && <small>{[appointment.special_request, appointment.note].filter(Boolean).join(" · ")}</small>}
+                  {arrivalText && <small className="arrival-timing">{arrivalText}</small>}
+                </div>
+                {!readOnly && !["cancelled", "no_show", "completed"].includes(appointment.status) && (
+                  <div className="appointment-actions">
+                    {appointment.status === "pending" && <button disabled={updatingAppointmentId !== null} onClick={() => void changeStatus(appointment, "confirmed")}>确认</button>}
+                    {!appointment.actual_arrived_at && <button disabled={updatingAppointmentId !== null} onClick={() => void changeStatus(appointment, "arrived")}>记录到店</button>}
+                    {appointment.status !== "in_service" && appointment.actual_arrived_at && <button disabled={updatingAppointmentId !== null} onClick={() => void changeStatus(appointment, "in_service")}>开始服务</button>}
+                    {appointment.actual_arrived_at && <button disabled={updatingAppointmentId !== null} onClick={() => void changeStatus(appointment, "completed")}>完成</button>}
+                    {!appointment.actual_arrived_at && <button disabled={updatingAppointmentId !== null} className="danger-action" onClick={() => void changeStatus(appointment, "cancelled")}>取消</button>}
+                    {!appointment.actual_arrived_at && Date.now() >= Date.parse(appointment.starts_at) && <button disabled={updatingAppointmentId !== null} className="danger-action" onClick={() => void changeStatus(appointment, "no_show")}>爽约</button>}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+          {!appointments.length && <EmptyState title="这一天还没有预约" detail="选择其他日期，或添加新的预约。" />}
+        </div>
+      )}
+      {showForm && <AppointmentForm customers={customers} initialCustomerId={initialCustomerId} initialDay={day} onClose={() => { setShowForm(false); onComposerClosed(); }} onSave={saveAppointment} />}
+    </section>
+  );
+}
+
+const appointmentStatusLabels: Record<AppointmentStatus, string> = {
+  pending: "待确认",
+  confirmed: "已确认",
+  arrived: "已到店",
+  in_service: "服务中",
+  completed: "已完成",
+  cancelled: "已取消",
+  rescheduled: "已改期",
+  no_show: "爽约"
+};
+
+function AppointmentForm({ customers, initialCustomerId, initialDay, onClose, onSave }: {
+  customers: Customer[];
+  initialCustomerId: string | null;
+  initialDay: string;
+  onClose: () => void;
+  onSave: (input: NewAppointment) => Promise<void>;
+}) {
+  const [customerId, setCustomerId] = useState(initialCustomerId ?? customers[0]?.id ?? "");
+  const [date, setDate] = useState(initialDay);
+  const [startTime, setStartTime] = useState("10:00");
+  const [duration, setDuration] = useState(60);
+  const [servicesText, setServicesText] = useState("");
+  const [specialRequest, setSpecialRequest] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const [hour, minute] = startTime.split(":").map(Number);
+    const startMinutes = hour * 60 + minute;
+    if (!isWithinAppointmentWindow(startMinutes, duration)) {
+      setError("预约时间请安排在每天 10:00 到 21:00 之间。");
+      return;
+    }
+    const customer = customers.find((item) => item.id === customerId);
+    if (!customer) {
+      setError("请选择有效的顾客。");
+      return;
+    }
+    const startsAt = new Date(`${date}T${startTime}:00`);
+    const endsAt = new Date(startsAt.getTime() + duration * 60000);
+    setBusy(true);
+    setError("");
+    try {
+      await onSave({
+        customer_id: customer.id,
+        customer_name: customer.full_name,
+        starts_at: startsAt.toISOString(),
+        ends_at: endsAt.toISOString(),
+        services: servicesText.split(/[，,、]/).map((service) => service.trim()).filter(Boolean),
+        special_request: specialRequest.trim() || null,
+        note: note.trim() || null
+      });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "保存预约失败。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="新增预约" onClose={onClose}>
+      <form className="stack-form" onSubmit={(event) => void submit(event)}>
+        {error && <div className="notice error-notice" role="alert">{error}</div>}
+        <label>会员<select required value={customerId} onChange={(event) => setCustomerId(event.target.value)}>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.full_name}</option>)}</select></label>
+        <label>预约日期<input type="date" required value={date} onChange={(event) => setDate(event.target.value)} /></label>
+        <div className="appointment-time-inputs">
+          <label>开始时间<input type="time" min="10:00" max="20:30" step="900" required value={startTime} onChange={(event) => setStartTime(event.target.value)} /></label>
+          <label>预计时长<select value={duration} onChange={(event) => setDuration(Number(event.target.value))}><option value={30}>30 分钟</option><option value={60}>1 小时</option><option value={90}>1.5 小时</option><option value={120}>2 小时</option></select></label>
+        </div>
+        <label>服务项目<input value={servicesText} onChange={(event) => setServicesText(event.target.value)} placeholder="例如：剪发、染发" /></label>
+        <label>顾客需求<textarea rows={2} value={specialRequest} onChange={(event) => setSpecialRequest(event.target.value)} placeholder="选填" /></label>
+        <label>备注<textarea rows={2} value={note} onChange={(event) => setNote(event.target.value)} placeholder="选填" /></label>
+        <p className="security-caption">同一时间可安排多位顾客；预约取消会保留记录。到店时点“记录到店”，用于统计提前或迟到习惯。</p>
+        <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy}>{busy ? "保存中…" : "保存预约"}</button></div>
+      </form>
+    </Modal>
+  );
+}
+
+function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onRecharge, onCharge, onServiceSaved }: {
   customer: Customer;
   readOnly: boolean;
   onBack: () => void;
   onEdit: () => void;
+  onAppointment: () => void;
   onRecharge: () => void;
   onCharge: () => void;
   onServiceSaved: (record: ServiceRecord) => void;
@@ -480,6 +1181,9 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onRecharge, onChar
   const [serviceLoading, setServiceLoading] = useState(true);
   const [serviceError, setServiceError] = useState("");
   const [showServiceForm, setShowServiceForm] = useState(false);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [appointmentLoading, setAppointmentLoading] = useState(true);
+  const [appointmentError, setAppointmentError] = useState("");
   const visitDays = daysSince(customer.last_visit_at);
   useEffect(() => {
     let active = true;
@@ -496,6 +1200,25 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onRecharge, onChar
       if (active) setServiceError(reason instanceof Error ? reason.message : "读取服务记录失败。");
     }).finally(() => {
       if (active) setServiceLoading(false);
+    });
+    return () => { active = false; };
+  }, [customer.id, readOnly]);
+
+  useEffect(() => {
+    let active = true;
+    if (readOnly) {
+      setAppointments([]);
+      setAppointmentLoading(false);
+      return () => { active = false; };
+    }
+    setAppointmentLoading(true);
+    setAppointmentError("");
+    void loadCustomerAppointments(customer.id).then((items) => {
+      if (active) setAppointments(items);
+    }).catch((reason: unknown) => {
+      if (active) setAppointmentError(reason instanceof Error ? reason.message : "读取顾客预约记录失败。");
+    }).finally(() => {
+      if (active) setAppointmentLoading(false);
     });
     return () => { active = false; };
   }, [customer.id, readOnly]);
@@ -521,6 +1244,29 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onRecharge, onChar
     other: totals.other + record.other_amount_cents
   }), { haircut: 0, perm: 0, color: 0, care: 0, other: 0 });
   const recordedTotal = Object.values(categoryTotals).reduce((total, amount) => total + amount, 0);
+  const appointmentCounts = appointments.reduce((counts, appointment) => {
+    const weekday = new Date(appointment.starts_at).getDay();
+    if (weekday === 0 || weekday === 6) counts.weekend += 1;
+    else counts.weekday += 1;
+    const hour = new Date(appointment.starts_at).getHours();
+    if (hour < 17) counts.daytime += 1;
+    else counts.afterWork += 1;
+    const period = hour < 12 ? "10–12 点" : hour < 14 ? "12–14 点" : hour < 17 ? "14–17 点" : "17–21 点";
+    counts.periods[period] = (counts.periods[period] ?? 0) + 1;
+    return counts;
+  }, {
+    weekday: 0,
+    weekend: 0,
+    daytime: 0,
+    afterWork: 0,
+    periods: {} as Record<string, number>
+  });
+  const commonAppointmentPeriod = Object.entries(appointmentCounts.periods).sort((a, b) => b[1] - a[1])[0]?.[0];
+  const arrivalRecords = appointments.filter((appointment): appointment is Appointment & { actual_arrived_at: string } => appointment.actual_arrived_at !== null);
+  const earlyArrivals = arrivalRecords.filter((appointment) => appointmentArrivalTiming(appointment.starts_at, appointment.actual_arrived_at) === "early").length;
+  const lateArrivals = arrivalRecords.filter((appointment) => appointmentArrivalTiming(appointment.starts_at, appointment.actual_arrived_at) === "late").length;
+  const cancelledAppointments = appointments.filter((appointment) => appointment.status === "cancelled").length;
+  const noShowAppointments = appointments.filter((appointment) => appointment.status === "no_show").length;
 
   return (
     <section className="page-section detail-page">
@@ -529,7 +1275,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onRecharge, onChar
         <Initial name={customer.full_name} large />
         <h1>{customer.full_name}</h1>
         <p className="muted">{customer.wechat_name || "微信名称未填写"}{customer.wechat_note ? ` · ${customer.wechat_note}` : ""}</p>
-        <div className="tag-row">{customer.discount_percent !== null && <span className="soft-tag">{customer.discount_percent} 折会员</span>}{customer.tags?.map((tag) => <span className="soft-tag" key={tag}>{tag}</span>)}</div>
+        <div className="tag-row">{customer.discount_percent !== null && <span className="soft-tag">{customer.discount_percent / 10} 折会员</span>}{customer.tags?.map((tag) => <span className="soft-tag" key={tag}>{tag}</span>)}</div>
         <button className="secondary-button edit-profile-button" disabled={readOnly} onClick={onEdit}>编辑资料</button>
       </div>
 
@@ -540,8 +1286,8 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onRecharge, onChar
 
       <div className="quick-actions">
         <button onClick={onCharge} disabled={readOnly} title={readOnly ? "演示模式不可记账" : undefined}><span>−</span>消费</button>
-        <button onClick={onRecharge} disabled={readOnly} title={readOnly ? "演示模式不可记账" : undefined}><span>＋</span>充值</button>
-        <button disabled title="预约功能尚未完成"><span>▦</span>预约</button>
+        <button onClick={onRecharge} disabled={readOnly} title={readOnly ? "演示模式不可记账" : undefined}><span>＋</span>续费/充值</button>
+        <button onClick={onAppointment} disabled={readOnly} title={readOnly ? "演示模式不可保存预约" : undefined}><span>▦</span>预约</button>
         <button disabled title="回访功能尚未完成"><span>♡</span>回访</button>
       </div>
 
@@ -609,6 +1355,39 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onRecharge, onChar
           })}
         </div>
       </section>
+      <section className="member-appointment-history">
+        <div className="section-heading"><div><h2>预约习惯</h2><p>取消和爽约也会保留在会员记录里</p></div></div>
+        {appointmentError && <div className="notice error-notice" role="alert">{appointmentError}</div>}
+        {appointmentLoading && <div className="loading-line">正在读取预约记录…</div>}
+        {appointments.length > 0 && <>
+          <div className="appointment-habit-summary">
+            <span>工作日 <b>{appointmentCounts.weekday}</b></span>
+            <span>周末 <b>{appointmentCounts.weekend}</b></span>
+            <span>日间 <b>{appointmentCounts.daytime}</b></span>
+            <span>下班后 <b>{appointmentCounts.afterWork}</b></span>
+            {commonAppointmentPeriod && <span>常预约 <b>{commonAppointmentPeriod}</b></span>}
+          </div>
+          <div className="appointment-habit-status">
+            预约 {appointments.length} 次 · 取消 {cancelledAppointments} 次 · 爽约 {noShowAppointments} 次
+            <br />到店记录：提前 {earlyArrivals} 次 · 迟到 {lateArrivals} 次 · 准时 {Math.max(0, arrivalRecords.length - earlyArrivals - lateArrivals)} 次
+          </div>
+          <div className="member-appointment-list">
+            {appointments.slice(0, 8).map((appointment) => {
+              const difference = appointment.actual_arrived_at
+                ? Math.round((Date.parse(appointment.actual_arrived_at) - Date.parse(appointment.starts_at)) / 60000)
+                : null;
+              const timing = appointment.actual_arrived_at ? appointmentArrivalTiming(appointment.starts_at, appointment.actual_arrived_at) : null;
+              const arrivalText = difference === null ? "" : timing === "early" ? `提前 ${Math.abs(difference)} 分钟` : timing === "late" ? `迟到 ${difference} 分钟` : "准时到店";
+              return <div className="member-appointment-row" key={appointment.id}>
+                <span>{new Date(appointment.starts_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
+                <strong>{appointmentStatusLabels[appointment.status]}</strong>
+                <small>{arrivalText || appointment.services.join("、")}</small>
+              </div>;
+            })}
+          </div>
+        </>}
+        {!appointments.length && !appointmentError && !appointmentLoading && <p className="muted appointment-empty-note">{readOnly ? "连接 Supabase 并应用预约迁移后，可开始累计预约习惯。" : "开始使用预约后，这里会逐步记录顾客的工作日/周末、到店时段、取消、爽约和准时情况。"}</p>}
+      </section>
       {showServiceForm && <ServiceRecordForm customer={customer} onClose={() => setShowServiceForm(false)} onSave={saveServiceRecord} />}
     </section>
   );
@@ -642,10 +1421,10 @@ function VoicePage({ text, preview, attempted, onText, onParse, onConfirm }: {
           <div className="preview-line"><span>顾客</span><strong>{preview.customerName}</strong></div>
           <div className="preview-line"><span>项目</span><strong>{preview.serviceName}</strong></div>
           <div className="preview-line"><span>原价</span><strong>{formatMoney(preview.originalCents)}</strong></div>
-          <div className="preview-line"><span>折扣</span><strong>{preview.discountPercent}%</strong></div>
+          <div className="preview-line"><span>折扣</span><strong>{preview.discountPercent / 10} 折</strong></div>
           <div className="preview-line total-line"><span>折后金额</span><strong>{formatMoney(preview.amountCents)}</strong></div>
-          <div className="notice warning-notice">扣款确认暂未开放：目前还不能把消费、服务档案和后续回访原子联动。可从顾客档案使用独立消费记账。</div>
-          <button className="secondary-button wide-button" onClick={onConfirm}>检查顾客匹配状态</button>
+          <div className="notice warning-notice">下一步会打开会员消费确认，显示原价、折扣、折后金额和余额变化；确认后才会扣款。</div>
+          <button className="secondary-button wide-button" onClick={onConfirm}>进入消费确认</button>
           <button className="text-button centered" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>返回修改原文</button>
         </div>
       )}
@@ -653,57 +1432,85 @@ function VoicePage({ text, preview, attempted, onText, onParse, onConfirm }: {
   );
 }
 
-function ComingSoonPage({ title, detail }: { title: string; detail: string }) {
-  return <section className="page-section"><p className="eyebrow">SCHEDULE</p><h1>{title}</h1><div className="empty-large"><div className="empty-symbol">◷</div><h2>日程功能正在开发</h2><p>{detail}</p></div></section>;
-}
-
-function SettingsPage({ configured, email, onSignOut }: { configured: boolean; email: string | null; onSignOut: () => void }) {
+function SettingsPage({ configured, email, reminderRules, onReminderRuleChange, onSignOut }: {
+  configured: boolean;
+  email: string | null;
+  reminderRules: ReminderRules;
+  onReminderRuleChange: (category: ReminderCategory, value: string) => void;
+  onSignOut: () => void;
+}) {
   return (
     <section className="page-section"><p className="eyebrow">PREFERENCES</p><h1>我的</h1>
       <div className="detail-card settings-card">
         <div className="settings-line"><span>数据连接</span><strong>{configured ? "Supabase · 已配置" : "本地演示"}</strong></div>
         <div className="settings-line"><span>账号</span><strong>{email || "未连接账号"}</strong></div>
         <div className="settings-line"><span>备份与恢复</span><strong className="muted">尚未开放</strong></div>
-        <div className="settings-line"><span>服务项目和周期</span><strong className="muted">尚未开放</strong></div>
+        <div className="settings-line"><span>项目提醒</span><strong className="muted">下方设置天数</strong></div>
       </div>
-      <p className="settings-note">正式录入真实资料前，请先确认已配置个人 Supabase 项目，并完成备份恢复和访问隔离验收。</p>
+      <div className="reminder-settings">
+        <h2>项目邀约提醒</h2>
+        <p>超过设置天数未做该项目时，显示在“待邀约”。留空表示暂不提醒。</p>
+        {reminderCategories.map(({ key, label }) => (
+          <label key={key}>{label}提醒天数
+            <input type="number" min="1" max="3650" step="1" inputMode="numeric" value={reminderRules[key]} onChange={(event) => onReminderRuleChange(key, event.target.value)} placeholder="例如 60" />
+          </label>
+        ))}
+        <small>提醒设置目前保存在这台设备的浏览器中。</small>
+      </div>
+      <div className="install-guide">
+        <strong>安装到 iPhone</strong>
+        <p>用 Safari 打开应用网址，点“分享”图标，再选“添加到主屏幕”。这是可安装的网页应用，不需要 App Store；当前预览网址可能会变更。</p>
+      </div>
+      <p className="settings-note">按住说话使用 iPhone/Safari 系统语音识别，需允许麦克风和联网；不支持时可用键盘听写。正式录入真实资料前，请先确认已配置个人 Supabase 项目，并完成备份恢复和访问隔离验收。</p>
       {configured && <button className="secondary-button wide-button signout-button" onClick={onSignOut}>退出登录</button>}
     </section>
   );
 }
 
-function CustomerForm({ initialCustomer, onClose, onSave }: {
+function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
   initialCustomer?: Customer;
+  prefill?: Partial<Pick<NewCustomer, "full_name" | "discount_percent">>;
+  readOnly: boolean;
   onClose: () => void;
   onSave: (input: NewCustomer) => Promise<void>;
 }) {
-  const [name, setName] = useState(initialCustomer?.full_name ?? "");
+  const [name, setName] = useState(initialCustomer?.full_name ?? prefill?.full_name ?? "");
   const [wechat, setWechat] = useState(initialCustomer?.wechat_name ?? "");
   const [wechatNote, setWechatNote] = useState(initialCustomer?.wechat_note ?? "");
   const [phone, setPhone] = useState(initialCustomer?.phone ?? "");
-  const [discount, setDiscount] = useState(initialCustomer?.discount_percent?.toString() ?? "");
+  const [discount, setDiscount] = useState(initialCustomer?.discount_percent?.toString() ?? prefill?.discount_percent?.toString() ?? "");
   const [preference, setPreference] = useState(initialCustomer?.preference ?? "");
   const [notes, setNotes] = useState(initialCustomer?.notes ?? "");
   const [importantNote, setImportantNote] = useState(initialCustomer?.important_note ?? "");
+  const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (readOnly) return;
     setBusy(true);
-    await onSave({
-      full_name: name.trim(),
-      wechat_name: wechat.trim() || null,
-      wechat_note: wechatNote.trim() || null,
-      phone: phone.trim() || null,
-      discount_percent: discount ? Number(discount) : null,
-      notes: notes.trim() || null,
-      preference: preference.trim() || null,
-      important_note: importantNote.trim() || null
-    });
-    setBusy(false);
+    setFormError("");
+    try {
+      await onSave({
+        full_name: name.trim(),
+        wechat_name: wechat.trim() || null,
+        wechat_note: wechatNote.trim() || null,
+        phone: phone.trim() || null,
+        discount_percent: discount ? Number(discount) : null,
+        notes: notes.trim() || null,
+        preference: preference.trim() || null,
+        important_note: importantNote.trim() || null
+      });
+    } catch (reason) {
+      setFormError(reason instanceof Error ? reason.message : "保存顾客资料失败。");
+    } finally {
+      setBusy(false);
+    }
   }
   return (
     <Modal title={initialCustomer ? "编辑顾客资料" : "新增顾客"} onClose={onClose}>
       <form className="stack-form" onSubmit={(event) => void submit(event)}>
+        {formError && <div className="notice error-notice" role="alert">{formError}</div>}
+        {readOnly && <div className="notice neutral-notice">当前为只读模式，不能保存顾客资料。</div>}
         <label>顾客姓名<input required autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="姓名或常用昵称" /></label>
         <label>微信名称<input value={wechat} onChange={(event) => setWechat(event.target.value)} placeholder="用于搜索和匹配" /></label>
         <label>微信备注<input value={wechatNote} onChange={(event) => setWechatNote(event.target.value)} placeholder="选填" /></label>
@@ -713,7 +1520,7 @@ function CustomerForm({ initialCustomer, onClose, onSave }: {
         <label>普通备注<textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={2} placeholder="选填" /></label>
         <label>重要注意事项<textarea value={importantNote} onChange={(event) => setImportantNote(event.target.value)} rows={2} placeholder="选填" /></label>
         <p className="security-caption">此处只修改顾客资料，不会更改会员余额或消费流水。</p>
-        <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy}>{busy ? "保存中…" : initialCustomer ? "保存修改" : "保存顾客"}</button></div>
+        <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy || readOnly}>{busy ? "保存中…" : initialCustomer ? "保存修改" : "保存顾客"}</button></div>
       </form>
     </Modal>
   );
@@ -839,22 +1646,41 @@ function ServiceRecordForm({ customer, onClose, onSave }: {
         <label>建议回访日期<input type="date" value={followUpDate} onChange={(event) => setFollowUpDate(event.target.value)} /></label>
         <label>下次建议烫发日期<input type="date" value={nextPermDate} onChange={(event) => setNextPermDate(event.target.value)} /></label>
         <label>下次建议染发日期<input type="date" value={nextColorDate} onChange={(event) => setNextColorDate(event.target.value)} /></label>
-        <p className="security-caption">金额用于服务记录和后续统计，不会自动扣会员余额；扣卡仍需使用独立消费记账。回访日期目前只保存计划，不会自动提醒。照片/视频记录后续加入。</p>
+        <p className="security-caption">金额用于服务记录和后续统计，不会自动扣会员余额；扣卡仍需使用独立消费记账。项目邀约依赖填写对应项目金额；到期回访可在待邀约页面查看，不会主动推送。照片/视频记录后续加入。</p>
         <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy}>{busy ? "保存中…" : "保存服务记录"}</button></div>
       </form>
     </Modal>
   );
 }
 
-function TransactionForm({ kind, customer, onClose, onSubmit }: {
+function TransactionForm({ kind, customer, readOnly, initialAmountCents, initialDiscountPercent, initialNote, onClose, onSubmit }: {
   kind: LedgerKind;
   customer: Customer;
+  readOnly: boolean;
+  initialAmountCents?: number | null;
+  initialDiscountPercent?: number | null;
+  initialNote?: string;
   onClose: () => void;
-  onSubmit: (amountCents: number, paymentMethod: PaymentMethod, note: string, idempotencyKey: string, confirmDuplicate: boolean, kind: LedgerKind) => Promise<void>;
+  onSubmit: (
+    amountCents: number,
+    paymentMethod: PaymentMethod,
+    note: string,
+    idempotencyKey: string,
+    confirmDuplicate: boolean,
+    kind: LedgerKind,
+    updateDiscount: boolean,
+    discountPercent: number | null,
+    originalAmountCents: number | null,
+    appliedDiscountPercent: number | null
+  ) => Promise<void>;
 }) {
   const [operationKind, setOperationKind] = useState(kind);
-  const [amount, setAmount] = useState("");
-  const [note, setNote] = useState("");
+  const [amount, setAmount] = useState(initialAmountCents ? (initialAmountCents / 100).toFixed(2) : "");
+  const [note, setNote] = useState(initialNote ?? "");
+  const [discountChanged, setDiscountChanged] = useState(initialDiscountPercent !== null && initialDiscountPercent !== undefined && initialDiscountPercent !== customer.discount_percent);
+  const [discountValue, setDiscountValue] = useState(initialDiscountPercent?.toString() ?? customer.discount_percent?.toString() ?? "");
+  const [saveDiscountToProfile, setSaveDiscountToProfile] = useState(false);
+  const [pendingTransaction, setPendingTransaction] = useState<PendingTransaction | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(kind === "charge" ? "member_balance" : "wechat");
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -863,17 +1689,26 @@ function TransactionForm({ kind, customer, onClose, onSubmit }: {
   const [confirmDuplicate, setConfirmDuplicate] = useState(false);
   const [pendingLoaded, setPendingLoaded] = useState(false);
   const [pendingError, setPendingError] = useState("");
+  const [submitError, setSubmitError] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => crypto.randomUUID());
   useEffect(() => {
     let active = true;
     void getPendingLedgerTransaction(customer.id).then((pending) => {
       if (!active) return;
       if (pending) {
+        setPendingTransaction(pending);
         setOperationKind(pending.kind);
         setIdempotencyKey(pending.idempotency_key);
-        setAmount((pending.amount_cents / 100).toFixed(2));
+        setAmount(((pending.original_amount_cents ?? pending.amount_cents) / 100).toFixed(2));
         setPaymentMethod(pending.payment_method);
         setNote(pending.note);
+        setDiscountChanged(Boolean(pending.update_discount) || (
+          pending.applied_discount_percent !== null
+          && pending.applied_discount_percent !== undefined
+          && pending.applied_discount_percent !== customer.discount_percent
+        ));
+        setDiscountValue((pending.kind === "recharge" ? pending.discount_percent : pending.applied_discount_percent)?.toString() ?? "");
+        setSaveDiscountToProfile(Boolean(pending.update_discount));
         setSubmitted(true);
       }
     }).catch((reason: unknown) => {
@@ -883,40 +1718,126 @@ function TransactionForm({ kind, customer, onClose, onSubmit }: {
     });
     return () => { active = false; };
   }, [customer.id]);
-  const amountCents = Math.round(Number(amount) * 100);
-  const valid = Number.isFinite(amountCents) && amountCents > 0;
-  const nextBalance = operationKind === "charge" ? customer.balance_cents - amountCents : customer.balance_cents + amountCents;
-  const sufficient = operationKind !== "charge" || amountCents <= customer.balance_cents;
+  const enteredAmountCents = parseAmountToCents(amount);
+  const currentDiscountPercent = customer.discount_percent ?? 100;
+  const selectedDiscountPercent = discountValue.trim() === "" ? 100 : Number(discountValue);
+  const appliedDiscountPercent = discountChanged ? selectedDiscountPercent : currentDiscountPercent;
+  const discountValid = Number.isInteger(appliedDiscountPercent) && appliedDiscountPercent >= 0 && appliedDiscountPercent <= 100;
+  const originalAmountCents = operationKind === "charge" ? enteredAmountCents : null;
+  const calculatedChargeCents = operationKind === "charge" && enteredAmountCents !== null && discountValid
+    ? calculateDiscountedCents(enteredAmountCents, appliedDiscountPercent)
+    : null;
+  const amountCents = submitted && pendingTransaction
+    ? pendingTransaction.amount_cents
+    : operationKind === "charge"
+      ? calculatedChargeCents
+      : enteredAmountCents;
+  const valid = Number.isSafeInteger(amountCents) && Number(amountCents) > 0
+    && (Boolean(pendingTransaction) || (!(operationKind === "charge" || discountChanged) || discountValid));
+  const amountValue = amountCents ?? 0;
+  const updateDiscount = submitted && pendingTransaction
+    ? Boolean(pendingTransaction.update_discount)
+    : discountChanged && saveDiscountToProfile;
+  const discountToSave = submitted && pendingTransaction
+    ? pendingTransaction.discount_percent ?? null
+    : updateDiscount
+      ? (discountChanged && discountValue.trim() ? Number(discountValue) : discountChanged ? null : customer.discount_percent)
+      : null;
+  const savedAppliedDiscount = submitted && pendingTransaction
+    ? pendingTransaction.applied_discount_percent ?? null
+    : operationKind === "charge" ? appliedDiscountPercent : null;
+  const nextBalance = operationKind === "charge" ? customer.balance_cents - amountValue : customer.balance_cents + amountValue;
+  const sufficient = Boolean(pendingTransaction) || operationKind !== "charge" || amountValue <= customer.balance_cents;
+  const discountLabel = savedAppliedDiscount === null || savedAppliedDiscount === 100
+    ? "原价"
+    : `${(savedAppliedDiscount / 10).toLocaleString("zh-CN")}折`;
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!pendingLoaded || pendingError || !valid || !sufficient || (!submitted && !confirmed) || (duplicateWarning && !confirmDuplicate)) return;
+    if (readOnly || !pendingLoaded || pendingError || !valid || !sufficient || (!submitted && !confirmed) || (duplicateWarning && !confirmDuplicate)) return;
     setBusy(true);
+    setSubmitError("");
     setSubmitted(true);
     try {
-      await onSubmit(amountCents, paymentMethod, note.trim(), idempotencyKey, confirmDuplicate, operationKind);
+      const requestNote = submitted
+        ? pendingTransaction?.note ?? note.trim()
+        : [
+          note.trim(),
+          operationKind === "charge"
+            ? `原价 ${formatMoney(Number(originalAmountCents))}，${discountLabel}，折后 ${formatMoney(amountValue)}`
+            : "",
+          updateDiscount
+            ? `会员折扣调整为${discountToSave === null ? "原价" : `${discountToSave / 10}折`}`
+            : ""
+        ].filter(Boolean).join("；");
+      await onSubmit(
+        amountValue,
+        paymentMethod,
+        requestNote,
+        idempotencyKey,
+        confirmDuplicate,
+        operationKind,
+        updateDiscount,
+        discountToSave,
+        submitted ? pendingTransaction?.original_amount_cents ?? null : originalAmountCents,
+        savedAppliedDiscount
+      );
     } catch (reason) {
+      setSubmitError(reason instanceof Error ? reason.message : "交易未能完成，请核对流水。");
       if (reason instanceof Error && /Potential duplicate transaction/i.test(reason.message)) {
         setDuplicateWarning(true);
+      }
+      try {
+        const pending = await getPendingLedgerTransaction(customer.id);
+        setPendingTransaction(pending ?? null);
+        if (!pending) {
+          setSubmitted(false);
+          setConfirmed(false);
+        }
+      } catch (pendingReason) {
+        setPendingError(pendingReason instanceof Error ? pendingReason.message : "无法核对待处理交易，请关闭后重试。");
       }
     } finally {
       setBusy(false);
     }
   }
   return (
-    <Modal title={operationKind === "charge" ? "会员消费" : "会员充值"} onClose={onClose}>
+    <Modal title={operationKind === "charge" ? "会员消费确认" : "会员续费 / 充值"} onClose={onClose}>
       <form className="stack-form" onSubmit={(event) => void submit(event)}>
         {pendingError && <div className="notice error-notice">{pendingError}</div>}
+        {submitError && <div className="notice error-notice" role="alert">{submitError}</div>}
+        {readOnly && <div className="notice neutral-notice">当前为只读模式，不能进行会员记账。</div>}
         {!pendingLoaded && <div className="notice neutral-notice">正在检查是否有待核对的交易…</div>}
         {submitted && pendingLoaded && !pendingError && <div className="notice warning-notice">发现一笔未确认结果的交易。为避免重复记账，请用相同内容重试完成核对。</div>}
         {duplicateWarning && <label className="confirm-check duplicate-check"><input type="checkbox" checked={confirmDuplicate} onChange={(event) => setConfirmDuplicate(event.target.checked)} />我确认这是另一笔真实交易，继续记账</label>}
-        <div className="form-customer"><Initial name={customer.full_name} /><span><b>{customer.full_name}</b><small>当前余额 {formatMoney(customer.balance_cents)}</small></span></div>
-        <label>金额（元）<input type="number" inputMode="decimal" step="0.01" min="0.01" required autoFocus disabled={submitted} value={amount} onChange={(event) => { setAmount(event.target.value); setConfirmed(false); }} placeholder="0.00" /></label>
-        {valid && <div className={`balance-preview ${sufficient ? "" : "danger-text"}`}>记账后余额　{formatMoney(nextBalance)}{!sufficient && " · 余额不足"}</div>}
+        <div className="form-customer"><Initial name={customer.full_name} /><span><b>{customer.full_name}</b><small>当前余额 {formatMoney(customer.balance_cents)} · 当前折扣 {customer.discount_percent === null ? "原价" : `${customer.discount_percent / 10}折`}</small></span></div>
+        <label>{operationKind === "charge" ? "项目原价（元）" : "续费金额（元）"}<input type="number" inputMode="decimal" step="0.01" min="0.01" required autoFocus disabled={submitted} value={amount} onChange={(event) => { setAmount(event.target.value); setConfirmed(false); }} placeholder="0.00" /></label>
+        {operationKind === "charge" && (
+          <>
+            <label className="confirm-check"><input type="checkbox" disabled={submitted} checked={discountChanged} onChange={(event) => { setDiscountChanged(event.target.checked); setConfirmed(false); }} />本次消费使用不同折扣</label>
+            {discountChanged && <>
+              <label>本次折扣（百分比，60 表示六折）<input type="number" min="0" max="100" step="1" disabled={submitted} value={discountValue} onChange={(event) => { setDiscountValue(event.target.value); setConfirmed(false); }} placeholder="留空表示原价" /></label>
+              <label className="confirm-check"><input type="checkbox" disabled={submitted} checked={saveDiscountToProfile} onChange={(event) => { setSaveDiscountToProfile(event.target.checked); setConfirmed(false); }} />将新折扣保存到会员资料</label>
+            </>}
+            {valid && <div className="price-breakdown">
+              <div><span>原价</span><strong>{formatMoney(Number(originalAmountCents))}</strong></div>
+              <div><span>本次折扣</span><strong>{discountLabel}</strong></div>
+              <div><span>折后消费金额</span><strong>{formatMoney(amountValue)}</strong></div>
+            </div>}
+          </>
+        )}
+        {valid && <div className={`balance-preview ${sufficient ? "" : "danger-text"}`}>{pendingTransaction ? "交易结果待核对，余额以服务器返回为准" : <>{operationKind === "charge" ? "消费后余额" : "续费后余额"}　{formatMoney(nextBalance)}{!sufficient && " · 余额不足，请先充值"}</>}</div>}
         {operationKind === "recharge" && <label>收款方式<select disabled={submitted} value={paymentMethod} onChange={(event) => { setPaymentMethod(event.target.value as PaymentMethod); setConfirmed(false); }}><option value="wechat">微信</option><option value="cash">现金</option><option value="other">其他</option></select></label>}
+        {operationKind === "recharge" && <div className="discount-update-block">
+          <label className="confirm-check"><input type="checkbox" disabled={submitted} checked={discountChanged} onChange={(event) => { setDiscountChanged(event.target.checked); setConfirmed(false); }} />本次续费同时调整会员折扣</label>
+          {discountChanged && <>
+            <label>续费后折扣（百分比，60 表示六折）<input type="number" min="0" max="100" step="1" disabled={submitted} value={discountValue} onChange={(event) => { setDiscountValue(event.target.value); setConfirmed(false); }} placeholder="留空表示取消折扣" /></label>
+            <label className="confirm-check"><input type="checkbox" disabled={submitted} checked={saveDiscountToProfile} onChange={(event) => { setSaveDiscountToProfile(event.target.checked); setConfirmed(false); }} />将折扣变更保存到会员资料</label>
+          </>}
+        </div>}
         <label>备注（选填）<input disabled={submitted} value={note} onChange={(event) => setNote(event.target.value)} placeholder={operationKind === "charge" ? "消费项目" : "充值说明"} /></label>
-        {!submitted && <label className="confirm-check"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />我已核对顾客和金额，确认{operationKind === "charge" ? "扣款" : "充值"}</label>}
-        <p className="security-caption">此操作必须联网，由服务器原子核验和记账。失败时不会显示成功。</p>
-        <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>关闭</button><button className="primary-button" disabled={busy || !pendingLoaded || Boolean(pendingError) || !valid || !sufficient || (!submitted && !confirmed) || (duplicateWarning && !confirmDuplicate)}>{busy ? "等待服务器核验…" : duplicateWarning ? "确认另一笔真实交易" : submitted ? "重试核对同一笔交易" : "确认记账"}</button></div>
+        {!submitted && <label className="confirm-check"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />我已核对{operationKind === "charge" ? "原价、折扣、折后金额和余额变化" : "续费金额、收款方式及折扣变更"}，确认{operationKind === "charge" ? "扣款" : "充值"}</label>}
+        <p className="security-caption">确认后由服务器原子记账；如修改折扣，会在同一笔服务器事务中更新会员资料。失败不会显示成功。</p>
+        <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>关闭</button><button className="primary-button" disabled={readOnly || busy || !pendingLoaded || Boolean(pendingError) || !valid || !sufficient || (!submitted && !confirmed) || (duplicateWarning && !confirmDuplicate)}>{busy ? "等待服务器核验…" : duplicateWarning ? "确认另一笔真实交易" : submitted ? "重试核对同一笔交易" : "确认记账"}</button></div>
       </form>
     </Modal>
   );

@@ -1,6 +1,6 @@
 import { customerCache, type CachedCustomer, type PendingTransaction } from "./db";
 import { supabase } from "./supabase";
-import type { Customer, LedgerKind, NewCustomer, NewServiceRecord, PaymentMethod, ServiceRecord } from "./types";
+import type { Appointment, AppointmentStatus, Customer, LedgerKind, NewAppointment, NewCustomer, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord } from "./types";
 
 export const demoCustomers: Customer[] = [
   {
@@ -146,6 +146,82 @@ export async function createServiceRecord(customerId: string, input: NewServiceR
   return data as ServiceRecord;
 }
 
+export async function loadReminderServiceRecords(): Promise<ReminderServiceRecord[]> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网后才能计算回访和邀约名单。");
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const { data, error } = await supabase
+    .from("service_records")
+    .select("customer_id, service_date, haircut_amount_cents, perm_amount_cents, color_amount_cents, care_amount_cents, follow_up_at")
+    .order("service_date", { ascending: false });
+  if (error) throw new Error(error.message);
+  return data as ReminderServiceRecord[];
+}
+
+export async function loadAppointmentsForDay(day: string): Promise<Appointment[]> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网后才能查看预约。");
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const start = new Date(`${day}T00:00:00`);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  const { data, error } = await supabase
+    .from("appointments")
+    .select("*")
+    .gte("starts_at", start.toISOString())
+    .lt("starts_at", end.toISOString())
+    .order("starts_at", { ascending: true });
+  if (error) throw new Error(error.message);
+  return data as Appointment[];
+}
+
+export async function loadCustomerAppointments(customerId: string): Promise<Appointment[]> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网后才能查看预约历史。");
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const { data, error } = await supabase
+    .from("appointments")
+    .select("*")
+    .eq("customer_id", customerId)
+    .order("starts_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  return data as Appointment[];
+}
+
+export async function createAppointment(input: NewAppointment): Promise<Appointment> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网后才能保存预约。");
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const { data, error } = await supabase
+    .from("appointments")
+    .insert({ ...input, user_id: userData.user.id })
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+  return data as Appointment;
+}
+
+export async function updateAppointmentStatus(appointmentId: string, status: AppointmentStatus, previousStatus: AppointmentStatus): Promise<Appointment> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网后才能更新预约状态。");
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  const now = new Date().toISOString();
+  const changes: Partial<Appointment> = { status, status_changed_at: now };
+  if (status === "arrived") changes.actual_arrived_at = now;
+  if (status === "cancelled") changes.cancelled_at = now;
+  if (status === "no_show") changes.no_show_at = now;
+  const { data, error } = await supabase
+    .from("appointments")
+    .update(changes)
+    .eq("id", appointmentId)
+    .eq("status", previousStatus)
+    .select("*")
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) throw new Error("预约状态已变化，请重新打开日程后再操作。");
+  return data as Appointment;
+}
+
 export async function getPendingLedgerTransaction(customerId: string): Promise<PendingTransaction | undefined> {
   if (!supabase) return undefined;
   const { data, error } = await supabase.auth.getSession();
@@ -163,8 +239,12 @@ export async function applyLedgerTransaction(
   paymentMethod: PaymentMethod,
   note: string,
   idempotencyKey: string,
-  confirmDuplicate = false
-): Promise<number> {
+  confirmDuplicate = false,
+  updateDiscount = false,
+  discountPercent: number | null = null,
+  originalAmountCents: number | null = null,
+  appliedDiscountPercent: number | null = null
+): Promise<{ balanceCents: number; discountPercent: number | null; applied: boolean }> {
   if (!supabase || !navigator.onLine) throw new Error("离线时不能充值或扣款，请联网后重试。");
   if (!Number.isSafeInteger(amountCents) || amountCents <= 0) throw new Error("金额必须大于 0。");
   const { data: userData, error: userError } = await supabase.auth.getUser();
@@ -181,6 +261,10 @@ export async function applyLedgerTransaction(
     amount_cents: amountCents,
     payment_method: paymentMethod,
     note,
+    original_amount_cents: originalAmountCents,
+    applied_discount_percent: appliedDiscountPercent,
+    update_discount: updateDiscount,
+    discount_percent: updateDiscount ? discountPercent : null,
     created_at: new Date().toISOString()
   };
   const saved = await customerCache.pendingTransactions.get(idempotencyKey);
@@ -191,31 +275,52 @@ export async function applyLedgerTransaction(
     || saved.amount_cents !== amountCents
     || saved.payment_method !== paymentMethod
     || saved.note !== note
+    || (saved.original_amount_cents ?? null) !== originalAmountCents
+    || (saved.applied_discount_percent ?? null) !== appliedDiscountPercent
+    || Boolean(saved.update_discount) !== updateDiscount
+    || (saved.update_discount && saved.discount_percent !== discountPercent)
   )) {
     throw new Error("待核对交易内容与原请求不一致，已阻止重复记账。");
   }
   if (!saved) await customerCache.pendingTransactions.add(request);
 
-  const { data, error } = await supabase.rpc("apply_member_transaction", {
+  const { data, error } = await supabase.rpc("apply_member_transaction_with_discount", {
     p_customer_id: customerId,
     p_kind: kind,
     p_amount_cents: amountCents,
     p_payment_method: paymentMethod,
     p_idempotency_key: idempotencyKey,
     p_note: note || null,
-    p_confirm_duplicate: confirmDuplicate
+    p_confirm_duplicate: confirmDuplicate,
+    p_update_discount: updateDiscount,
+    p_discount_percent: updateDiscount ? discountPercent : null
   });
   if (error) {
-    if (/Authentication required|Customer not found|Unsupported transaction kind|Unsupported payment method|Amount must|Insufficient member balance|Idempotency key/i.test(error.message)) {
+    if (/Authentication required|Customer not found|Unsupported transaction kind|Unsupported payment method|Amount must|Insufficient member balance|Discount must|Idempotency key/i.test(error.message)) {
       await customerCache.pendingTransactions.delete(idempotencyKey);
     }
     throw new Error(error.message);
   }
   const result = Array.isArray(data) ? data[0] : data;
+  if (!result || result.balance_cents === null || result.balance_cents === undefined
+    || !Object.hasOwn(result, "discount_percent") || typeof result.applied !== "boolean") {
+    throw new Error("服务器未返回有效交易结果，请核对流水。");
+  }
   const balance = Number(result?.balance_cents);
   if (!Number.isSafeInteger(balance) || balance < 0) throw new Error("服务器未返回有效余额，请核对流水。");
+  const updatedDiscount = result?.discount_percent === null || result?.discount_percent === undefined
+    ? null
+    : Number(result.discount_percent);
+  if (updatedDiscount !== null && (!Number.isInteger(updatedDiscount) || updatedDiscount < 0 || updatedDiscount > 100)) {
+    throw new Error("服务器未返回有效会员折扣，请核对会员资料。");
+  }
+  const applied = Boolean(result?.applied);
   const cached = await customerCache.customers.get(`${userData.user.id}:${customerId}`);
-  if (cached) await customerCache.customers.put({ ...cached, balance_cents: balance });
+  if (cached) await customerCache.customers.put({
+    ...cached,
+    balance_cents: balance,
+    discount_percent: updatedDiscount
+  });
   await customerCache.pendingTransactions.delete(idempotencyKey);
-  return balance;
+  return { balanceCents: balance, discountPercent: updatedDiscount, applied };
 }

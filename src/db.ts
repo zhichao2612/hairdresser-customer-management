@@ -14,6 +14,10 @@ export interface PendingTransaction {
   amount_cents: number;
   payment_method: PaymentMethod;
   note: string;
+  original_amount_cents: number | null;
+  applied_discount_percent: number | null;
+  update_discount: boolean;
+  discount_percent: number | null;
   created_at: string;
 }
 

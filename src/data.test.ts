@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   put: vi.fn(),
   cachedCustomers: vi.fn(),
   list: vi.fn(),
-  upload: vi.fn(),
   createSignedUrl: vi.fn()
 }));
 
@@ -42,31 +41,17 @@ vi.mock("./supabase", () => ({
     },
     rpc: mocks.rpc,
     from: mocks.from,
-    storage: { from: () => ({ list: mocks.list, upload: mocks.upload, createSignedUrl: mocks.createSignedUrl }) }
+    storage: { from: () => ({ list: mocks.list, createSignedUrl: mocks.createSignedUrl }) }
   }
 }));
 
-import { applyLedgerTransaction, createGuestAppointment, getCustomerMediaUrl, listCustomerMedia, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, uploadCustomerMedia } from "./data";
+import { applyLedgerTransaction, createGuestAppointment, getCustomerMediaUrl, listCustomerMedia, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus } from "./data";
 
 describe("private customer media", () => {
   beforeEach(() => {
     mocks.list.mockReset();
-    mocks.upload.mockReset();
     mocks.createSignedUrl.mockReset();
     vi.stubGlobal("navigator", { onLine: true });
-  });
-
-  it("uses the current account and customer path and disallows unsupported files", async () => {
-    const image = new File(["fictional"], "photo.png", { type: "image/png" });
-    mocks.upload.mockResolvedValue({ error: null });
-    await uploadCustomerMedia("customer", image, "2026-01-02", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
-    expect(mocks.upload).toHaveBeenCalledWith(
-      "test-user/customer/2026-01-02_image_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-      image, { contentType: "image/png", upsert: false }
-    );
-    await expect(uploadCustomerMedia("customer", new File(["x"], "file.txt", { type: "text/plain" }), "2026-01-02", "id"))
-      .rejects.toThrow("照片或视频");
-    expect(mocks.upload).toHaveBeenCalledTimes(1);
   });
 
   it("returns no partial list on a failed later page", async () => {
@@ -80,7 +65,7 @@ describe("private customer media", () => {
 
   it("explains an unconfigured storage bucket", async () => {
     mocks.list.mockResolvedValue({ data: null, error: { message: "Bucket not found" } });
-    await expect(listCustomerMedia("customer")).rejects.toThrow("0006_customer_media.sql");
+    await expect(listCustomerMedia("customer")).rejects.toThrow("媒体存储尚未启用");
   });
 
   it("uses a short-lived signed URL for private media", async () => {

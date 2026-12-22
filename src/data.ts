@@ -3,7 +3,6 @@ import { supabase } from "./supabase";
 import type { Appointment, AppointmentStatus, Customer, LedgerKind, MemberCharge, NewAppointment, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord } from "./types";
 
 const MEDIA_BUCKET = "customer-media";
-const MAX_MEDIA_SIZE = 50 * 1024 * 1024;
 export interface CustomerMedia {
   name: string;
   kind: "image" | "video";
@@ -25,7 +24,7 @@ export async function listCustomerMedia(customerId: string): Promise<CustomerMed
     const { data, error } = await supabase.storage.from(MEDIA_BUCKET)
       .list(`${userId}/${customerId}`, { limit: 100, offset, sortBy: { column: "name", order: "desc" } });
     if (error) {
-      if (/bucket not found/i.test(error.message)) throw new Error("媒体存储尚未启用，请先执行 0006_customer_media.sql 数据库更新。");
+      if (/bucket not found/i.test(error.message)) throw new Error("媒体存储尚未启用，暂无可查看的云端文件。");
       throw new Error(`读取照片和视频失败：${error.message}`);
     }
     if (!data) throw new Error("服务器未返回完整媒体列表。");
@@ -38,17 +37,6 @@ export async function listCustomerMedia(customerId: string): Promise<CustomerMed
     if (data.length < 100) return result;
     offset += data.length;
   }
-}
-
-export async function uploadCustomerMedia(customerId: string, file: File, date: string, requestId: string): Promise<void> {
-  const userId = await mediaUserId();
-  if (!supabase) throw new Error("媒体服务未配置。");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("请选择有效的服务日期。");
-  const kind = file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : null;
-  if (!kind || file.size <= 0 || file.size > MAX_MEDIA_SIZE) throw new Error("请选择不超过 50 MB 的照片或视频。");
-  const path = `${userId}/${customerId}/${date}_${kind}_${requestId}`;
-  const { error } = await supabase.storage.from(MEDIA_BUCKET).upload(path, file, { contentType: file.type, upsert: false });
-  if (error) throw new Error(`上传结果未确认：${error.message}。请先刷新媒体列表核对，避免重复上传。`);
 }
 
 export async function getCustomerMediaUrl(customerId: string, media: CustomerMedia): Promise<string> {

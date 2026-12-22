@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import type { PendingTransaction } from "./db";
-import { applyLedgerTransaction, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, uploadCustomerMedia, type CustomerMedia } from "./data";
+import { applyLedgerTransaction, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomers, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
 import { appointmentArrivalTiming, calculateDiscountedCents, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { Appointment, AppointmentStatus, Customer, LedgerKind, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
@@ -1564,12 +1564,9 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
 function CustomerMediaSection({ customerId, readOnly }: { customerId: string; readOnly: boolean }) {
   const [items, setItems] = useState<CustomerMedia[]>([]);
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [file, setFile] = useState<File | null>(null);
-  const [date, setDate] = useState(localDateInput());
+  const [showExisting, setShowExisting] = useState(false);
   const [preview, setPreview] = useState<{ item: CustomerMedia; url: string } | null>(null);
-  const [inputKey, setInputKey] = useState(0);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -1583,27 +1580,6 @@ function CustomerMediaSection({ customerId, readOnly }: { customerId: string; re
     }
   }, [customerId]);
 
-  useEffect(() => {
-    if (!readOnly) void refresh();
-  }, [readOnly, refresh]);
-
-  async function upload(event: FormEvent) {
-    event.preventDefault();
-    if (!file || busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await uploadCustomerMedia(customerId, file, date, crypto.randomUUID());
-      setFile(null);
-      setInputKey((key) => key + 1);
-      await refresh();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "上传失败，请核对后重试。");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function open(item: CustomerMedia) {
     setError("");
     setPreview(null);
@@ -1615,18 +1591,17 @@ function CustomerMediaSection({ customerId, readOnly }: { customerId: string; re
   }
 
   return <section className="service-history">
-    <div className="section-heading"><div><h2>照片与视频</h2><p>按顾客和服务日期归档 · 仅在线查看</p></div></div>
-    <p className="settings-note">文件上传至私有云存储，单个文件不超过 50 MB。免费容量有限；请先取得顾客同意，并留意套餐用量。媒体备份尚未完成。</p>
-    {readOnly ? <p className="muted">联网后可查看照片和视频。</p> : <>
-      <form className="stack-form media-form" onSubmit={(event) => void upload(event)}>
-        <label>服务日期<input type="date" required value={date} onChange={(event) => setDate(event.target.value)} disabled={busy} /></label>
-        <label>选择照片或视频<input key={inputKey} type="file" accept="image/*,video/*" onChange={(event) => setFile(event.target.files?.[0] ?? null)} disabled={busy} /></label>
-        <button className="primary-button" disabled={!file || busy}>{busy ? "正在上传…" : "确认上传"}</button>
-      </form>
-      <button className="text-button" disabled={loading || busy} onClick={() => void refresh()}>刷新媒体列表</button>
+    <div className="section-heading"><div><h2>照片</h2><p>图片上传暂未开放</p></div></div>
+    <p className="settings-note">暂不上传图片，视频上传已移除。云端已有文件不会删除；媒体备份尚未完成。</p>
+    <div className="stack-form media-form">
+      <label>选择图片<input type="file" accept="image/*" disabled /></label>
+      <button className="primary-button" disabled>图片上传暂未开放</button>
+    </div>
+    {readOnly ? <p className="muted">联网后可查看已有云端文件。</p> : <>
+      <button className="text-button" disabled={loading} onClick={() => { setShowExisting(true); void refresh(); }}>{showExisting ? "刷新已有文件" : "查看已有文件"}</button>
       {error && <div className="notice error-notice" role="alert">{error}</div>}
-      {loading && <div className="loading-line">正在读取照片和视频…</div>}
-      {!loading && !error && !items.length && <p className="settings-note">暂无照片或视频。</p>}
+      {loading && <div className="loading-line">正在读取已有文件…</div>}
+      {showExisting && !loading && !error && !items.length && <p className="settings-note">暂无已保存的文件。</p>}
       {items.map((item) => <button className="media-item" key={item.name} onClick={() => void open(item)}>
         {item.name.slice(0, 10)} · {item.kind === "image" ? "照片" : "视频"} · 尾号 {item.name.slice(-6)} <span>查看 ›</span>
       </button>)}
@@ -1892,7 +1867,7 @@ function ServiceRecordForm({ customer, onClose, onSave }: {
         <label>建议回访日期<input type="date" value={followUpDate} onChange={(event) => setFollowUpDate(event.target.value)} /></label>
         <label>下次建议烫发日期<input type="date" value={nextPermDate} onChange={(event) => setNextPermDate(event.target.value)} /></label>
         <label>下次建议染发日期<input type="date" value={nextColorDate} onChange={(event) => setNextColorDate(event.target.value)} /></label>
-        <p className="security-caption">金额用于服务记录和后续统计，不会自动扣会员余额；扣卡仍需使用独立消费记账。项目邀约依赖填写对应项目金额；到期回访可在待邀约页面查看，不会主动推送。照片/视频记录后续加入。</p>
+        <p className="security-caption">金额用于服务记录和后续统计，不会自动扣会员余额；扣卡仍需使用独立消费记账。项目邀约依赖填写对应项目金额；到期回访可在待邀约页面查看，不会主动推送。图片上传暂未开放。</p>
         <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy}>{busy ? "保存中…" : "保存服务记录"}</button></div>
       </form>
     </Modal>

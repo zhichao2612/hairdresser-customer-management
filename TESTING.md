@@ -22,10 +22,11 @@ npm run build
 - `git diff --check`：通过。
 - 浏览器预览（390×844）：首页、顾客列表/详情、语音预览可显示；控制台无错误。
 - 生产预览确认 PWA manifest 与 Service Worker 注册成功，并缓存构建后的 JS/CSS 应用资源；未在离线网络下验收数据访问。
-- 临时代理域名由 Vite `server.allowedHosts` 和 `preview.allowedHosts` 白名单允许；代理域名变化后需更新。
+- 临时代理 4173/4174 域名由 Vite `server.allowedHosts` 和 `preview.allowedHosts` 白名单允许；代理域名变化后需更新。
+- 验证代理端口 4173 时发现此前仅允许 4174；已补充 4173 白名单并准备重启验证。
 - 虚构语音输入“林小满今天烫发1280元，六折，会员卡扣款”正确预览 ¥768.00；预览不执行扣款。
 - 演示模式下充值/消费按钮禁用，避免误把演示资料当真实账本。
-- Supabase RLS、RPC、跨设备同步、真实余额和自动化幂等并发尚未配置/测试。
+- Supabase 项目已配置，用户报告执行迁移；当前 DNS 环境无法解析 Supabase 域名，RLS、RPC、跨设备同步、真实余额和自动化幂等并发尚未实测。
 - iPhone Safari 键盘听写、主屏幕安装、Service Worker 离线缓存尚未真机测试。
 - SQL 迁移尚未在 Supabase 项目执行，不能据此认定云端安全策略已通过。
 

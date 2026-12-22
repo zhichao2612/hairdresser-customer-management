@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { applyLedgerTransaction, createCustomer, getPendingLedgerTransaction, loadCustomers } from "./data";
+import { applyLedgerTransaction, createCustomer, getPendingLedgerTransaction, loadCustomers, updateCustomer } from "./data";
 import { formatMoney, parseChargeCommand } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { Customer, LedgerKind, NewCustomer, PaymentMethod, VoicePreview } from "./types";
@@ -31,6 +31,7 @@ function App() {
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Customer | null>(null);
   const [showNewCustomer, setShowNewCustomer] = useState(false);
+  const [showEditCustomer, setShowEditCustomer] = useState(false);
   const [transactionKind, setTransactionKind] = useState<LedgerKind | null>(null);
   const [voiceText, setVoiceText] = useState("");
   const [voicePreview, setVoicePreview] = useState<VoicePreview | null>(null);
@@ -121,6 +122,20 @@ function App() {
     }
   }
 
+  async function handleUpdateCustomer(input: NewCustomer) {
+    if (!selected) return;
+    try {
+      const customer = await updateCustomer(selected.id, input);
+      setCustomers((current) => current.map((item) => item.id === customer.id ? customer : item));
+      setSelected(customer);
+      setShowEditCustomer(false);
+      setError("");
+      setToast("顾客资料已更新");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "修改顾客资料失败。");
+    }
+  }
+
   async function handleTransaction(kind: LedgerKind, amountCents: number, paymentMethod: PaymentMethod, note: string, idempotencyKey: string, confirmDuplicate: boolean) {
     if (!selected) return;
     try {
@@ -180,8 +195,9 @@ function App() {
         {selected ? (
           <CustomerDetail
             customer={selected}
-            readOnly={!isSupabaseConfigured}
+            readOnly={!isSupabaseConfigured || offline}
             onBack={() => setSelected(null)}
+            onEdit={() => setShowEditCustomer(true)}
             onRecharge={() => setTransactionKind("recharge")}
             onCharge={() => setTransactionKind("charge")}
           />
@@ -194,6 +210,7 @@ function App() {
                 search={search}
                 onSearch={setSearch}
                 onSelect={openCustomer}
+                readOnly={!isSupabaseConfigured || offline}
                 onAdd={() => setShowNewCustomer(true)}
               />
             )}
@@ -233,6 +250,7 @@ function App() {
       </nav>
 
       {showNewCustomer && <CustomerForm onClose={() => setShowNewCustomer(false)} onSave={handleNewCustomer} />}
+      {showEditCustomer && selected && <CustomerForm initialCustomer={selected} onClose={() => setShowEditCustomer(false)} onSave={handleUpdateCustomer} />}
       {transactionKind && selected && (
         <TransactionForm
           kind={transactionKind}
@@ -379,17 +397,18 @@ function HomePage({ customers, onOpenCustomers, onSelect }: {
   );
 }
 
-function CustomersPage({ customers, search, onSearch, onSelect, onAdd }: {
+function CustomersPage({ customers, search, onSearch, onSelect, readOnly, onAdd }: {
   customers: Customer[];
   search: string;
   onSearch: (value: string) => void;
   onSelect: (customer: Customer) => void;
+  readOnly: boolean;
   onAdd: () => void;
 }) {
   return (
     <section className="page-section">
       <div className="page-title-row"><div><p className="eyebrow">CUSTOMER BOOK</p><h1>顾客</h1><p className="muted">维护关系，从了解每一位顾客开始。</p></div>
-        {isSupabaseConfigured && <button className="primary-button add-button" onClick={onAdd}>＋ 新增</button>}
+        {isSupabaseConfigured && <button className="primary-button add-button" onClick={onAdd} disabled={readOnly}>＋ 新增</button>}
       </div>
       <label className="search-box"><span aria-hidden="true">⌕</span><input value={search} onChange={(event) => onSearch(event.target.value)} placeholder="搜索姓名、微信名或备注" /></label>
       <div className="filter-row">
@@ -411,10 +430,11 @@ function CustomersPage({ customers, search, onSearch, onSelect, onAdd }: {
   );
 }
 
-function CustomerDetail({ customer, readOnly, onBack, onRecharge, onCharge }: {
+function CustomerDetail({ customer, readOnly, onBack, onEdit, onRecharge, onCharge }: {
   customer: Customer;
   readOnly: boolean;
   onBack: () => void;
+  onEdit: () => void;
   onRecharge: () => void;
   onCharge: () => void;
 }) {
@@ -427,6 +447,7 @@ function CustomerDetail({ customer, readOnly, onBack, onRecharge, onCharge }: {
         <h1>{customer.full_name}</h1>
         <p className="muted">{customer.wechat_name || "微信名称未填写"}{customer.wechat_note ? ` · ${customer.wechat_note}` : ""}</p>
         <div className="tag-row">{customer.discount_percent !== null && <span className="soft-tag">{customer.discount_percent} 折会员</span>}{customer.tags?.map((tag) => <span className="soft-tag" key={tag}>{tag}</span>)}</div>
+        <button className="secondary-button edit-profile-button" disabled={readOnly} onClick={onEdit}>编辑资料</button>
       </div>
 
       <div className="balance-panel">
@@ -511,11 +532,19 @@ function SettingsPage({ configured, email, onSignOut }: { configured: boolean; e
   );
 }
 
-function CustomerForm({ onClose, onSave }: { onClose: () => void; onSave: (input: NewCustomer) => Promise<void> }) {
-  const [name, setName] = useState("");
-  const [wechat, setWechat] = useState("");
-  const [discount, setDiscount] = useState("");
-  const [preference, setPreference] = useState("");
+function CustomerForm({ initialCustomer, onClose, onSave }: {
+  initialCustomer?: Customer;
+  onClose: () => void;
+  onSave: (input: NewCustomer) => Promise<void>;
+}) {
+  const [name, setName] = useState(initialCustomer?.full_name ?? "");
+  const [wechat, setWechat] = useState(initialCustomer?.wechat_name ?? "");
+  const [wechatNote, setWechatNote] = useState(initialCustomer?.wechat_note ?? "");
+  const [phone, setPhone] = useState(initialCustomer?.phone ?? "");
+  const [discount, setDiscount] = useState(initialCustomer?.discount_percent?.toString() ?? "");
+  const [preference, setPreference] = useState(initialCustomer?.preference ?? "");
+  const [notes, setNotes] = useState(initialCustomer?.notes ?? "");
+  const [importantNote, setImportantNote] = useState(initialCustomer?.important_note ?? "");
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -523,23 +552,28 @@ function CustomerForm({ onClose, onSave }: { onClose: () => void; onSave: (input
     await onSave({
       full_name: name.trim(),
       wechat_name: wechat.trim() || null,
-      wechat_note: null,
-      phone: null,
+      wechat_note: wechatNote.trim() || null,
+      phone: phone.trim() || null,
       discount_percent: discount ? Number(discount) : null,
-      notes: null,
+      notes: notes.trim() || null,
       preference: preference.trim() || null,
-      important_note: null
+      important_note: importantNote.trim() || null
     });
     setBusy(false);
   }
   return (
-    <Modal title="新增顾客" onClose={onClose}>
+    <Modal title={initialCustomer ? "编辑顾客资料" : "新增顾客"} onClose={onClose}>
       <form className="stack-form" onSubmit={(event) => void submit(event)}>
         <label>顾客姓名<input required autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="姓名或常用昵称" /></label>
         <label>微信名称<input value={wechat} onChange={(event) => setWechat(event.target.value)} placeholder="用于搜索和匹配" /></label>
+        <label>微信备注<input value={wechatNote} onChange={(event) => setWechatNote(event.target.value)} placeholder="选填" /></label>
+        <label>手机号<input type="tel" inputMode="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="选填" /></label>
         <label>会员折扣（选填，%）<input type="number" min="0" max="100" step="1" value={discount} onChange={(event) => setDiscount(event.target.value)} placeholder="例如 60 表示六折" /></label>
         <label>偏好备注<textarea value={preference} onChange={(event) => setPreference(event.target.value)} rows={2} placeholder="例如：喜欢自然蓬松" /></label>
-        <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy}>{busy ? "保存中…" : "保存顾客"}</button></div>
+        <label>普通备注<textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={2} placeholder="选填" /></label>
+        <label>重要注意事项<textarea value={importantNote} onChange={(event) => setImportantNote(event.target.value)} rows={2} placeholder="选填" /></label>
+        <p className="security-caption">此处只修改顾客资料，不会更改会员余额或消费流水。</p>
+        <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy}>{busy ? "保存中…" : initialCustomer ? "保存修改" : "保存顾客"}</button></div>
       </form>
     </Modal>
   );

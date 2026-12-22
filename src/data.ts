@@ -100,6 +100,26 @@ export async function createCustomer(input: NewCustomer): Promise<Customer> {
   return customer;
 }
 
+export async function updateCustomer(customerId: string, input: NewCustomer): Promise<Customer> {
+  if (!supabase || !navigator.onLine) throw new Error("需要在线连接 Supabase 后才能修改顾客资料。");
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录后再保存。");
+  const { data, error } = await supabase
+    .from("customers")
+    .update(input)
+    .eq("id", customerId)
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+  const customer = data as Customer;
+  await customerCache.customers.put({
+    ...customer,
+    user_id: userData.user.id,
+    cache_key: `${userData.user.id}:${customer.id}`
+  });
+  return customer;
+}
+
 export async function getPendingLedgerTransaction(customerId: string): Promise<PendingTransaction | undefined> {
   if (!supabase) return undefined;
   const { data, error } = await supabase.auth.getSession();

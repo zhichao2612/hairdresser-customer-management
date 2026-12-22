@@ -250,6 +250,7 @@ describe("customer charge loading", () => {
     const pages = [{ data: [{ id: "a" }], error: null }, { data: null, error: { message: "network failure" } }];
     const query = {
       select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
       order: vi.fn().mockReturnThis(),
       limit: vi.fn().mockReturnThis(),
       gt: vi.fn().mockReturnThis(),
@@ -258,6 +259,23 @@ describe("customer charge loading", () => {
     };
     mocks.from.mockReturnValue(query);
     await expect(loadCustomers()).rejects.toThrow("network failure");
+    expect(mocks.bulkPut).not.toHaveBeenCalled();
+  });
+
+  it("scopes customer reads to the active account and rejects another account's records", async () => {
+    const pages = [{ data: [{ id: "a", user_id: "another-user", created_at: "2026-01-01" }], error: null }, { data: [], error: null }];
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      gt: vi.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) =>
+        Promise.resolve(pages.shift()).then(resolve, reject)
+    };
+    mocks.from.mockReturnValue(query);
+    await expect(loadCustomers()).rejects.toThrow("不属于当前账号");
+    expect(query.eq).toHaveBeenCalledWith("user_id", "test-user");
     expect(mocks.bulkPut).not.toHaveBeenCalled();
   });
 });

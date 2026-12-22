@@ -138,11 +138,14 @@ export async function loadCustomers(): Promise<{ customers: Customer[]; offline:
   if (sessionError || !userId) throw new Error("登录状态已失效，请重新登录。");
   if (navigator.onLine) {
     try {
-      const data = await loadAllById<Customer>((afterId) => {
-        let query = client.from("customers").select("*").order("id").limit(500);
+      const data = await loadAllById<Customer & { user_id: string }>((afterId) => {
+        let query = client.from("customers").select("*").eq("user_id", userId).order("id").limit(500);
         if (afterId !== null) query = query.gt("id", afterId);
         return query;
       });
+      if (data.some((customer) => customer.user_id !== userId)) {
+        throw new Error("服务器返回了不属于当前账号的顾客资料。");
+      }
       data.sort((a, b) => b.created_at.localeCompare(a.created_at));
       await customerCache.customers.bulkPut(data.map((customer) => ({
         ...customer,

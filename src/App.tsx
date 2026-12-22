@@ -96,13 +96,48 @@ function localDateTime(value: string): string {
 }
 
 function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
+  const [authError, setAuthError] = useState("");
+
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+    let receivedAuthEvent = false;
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!active) return;
+      receivedAuthEvent = true;
+      setAuthError("");
+      setSession(nextSession);
+      setAuthReady(true);
+    });
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (!active || receivedAuthEvent) return;
+      setSession(data.session);
+      setAuthError(error ? `读取登录状态失败：${error.message}` : "");
+      setAuthReady(true);
+    }).catch((reason: unknown) => {
+      if (!active || receivedAuthEvent) return;
+      setAuthError(reason instanceof Error ? `读取登录状态失败：${reason.message}` : "读取登录状态失败。");
+      setAuthReady(true);
+    });
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  if (isSupabaseConfigured && !authReady) return <LoadingScreen />;
+  if (isSupabaseConfigured && !session) return <AuthScreen initialError={authError} />;
+  return <Workspace key={session?.user.id ?? "demo"} session={session} />;
+}
+
+function Workspace({ session }: { session: Session | null }) {
   const [page, setPage] = useState<Page>("home");
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [offline, setOffline] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [session, setSession] = useState<Session | null>(null);
-  const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
   const [search, setSearch] = useState("");
   const [customerType, setCustomerType] = useState<"member" | "non_member">("member");
   const [selected, setSelected] = useState<Customer | null>(null);
@@ -133,47 +168,19 @@ function App() {
   const speechStopRequested = useRef(false);
   const scrollPositions = useRef<Partial<Record<Page, number>>>({});
 
-  const refreshCustomers = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const result = await loadCustomers();
+  useEffect(() => {
+    let active = true;
+    void loadCustomers().then((result) => {
+      if (!active) return;
       setCustomers(result.customers);
       setOffline(result.offline);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "读取顾客资料失败。");
-    } finally {
-      setLoading(false);
-    }
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : "读取顾客资料失败。");
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
   }, []);
-
-  useEffect(() => {
-    if (!supabase) {
-      void refreshCustomers();
-      return;
-    }
-    let active = true;
-    void supabase.auth.getSession().then(({ data }) => {
-      if (!active) return;
-      setSession(data.session);
-      setAuthReady(true);
-      if (data.session) void refreshCustomers();
-      else setLoading(false);
-    });
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession);
-      setAuthReady(true);
-      if (nextSession) void refreshCustomers();
-      else {
-        setCustomers([]);
-        setLoading(false);
-      }
-    });
-    return () => {
-      active = false;
-      listener.subscription.unsubscribe();
-    };
-  }, [refreshCustomers]);
 
   useEffect(() => {
     if (!toast) return;
@@ -303,6 +310,16 @@ function App() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "交易未能完成，请核对流水。");
       throw reason;
+    }
+  }
+
+  async function handleSignOut() {
+    if (!supabase) return;
+    try {
+      const { error: signOutError } = await supabase.auth.signOut();
+      if (signOutError) throw signOutError;
+    } catch (reason) {
+      setError(reason instanceof Error ? `退出登录失败：${reason.message}` : "退出登录失败，请重试。");
     }
   }
 
@@ -500,11 +517,6 @@ function App() {
     }
   }, []);
 
-  if (isSupabaseConfigured && !authReady) return <LoadingScreen />;
-  if (isSupabaseConfigured && !session) {
-    return <AuthScreen />;
-  }
-
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -597,7 +609,7 @@ function App() {
                 email={session?.user.email ?? null}
                 reminderRules={reminderRules}
                 onReminderRuleChange={(category, value) => setReminderRules((current) => ({ ...current, [category]: value }))}
-                onSignOut={() => void supabase?.auth.signOut()}
+                onSignOut={() => void handleSignOut()}
               />
             )}
           </>
@@ -705,11 +717,11 @@ function LoadingScreen() {
   return <div className="loading-screen"><div className="spinner" /><p>正在打开顾客工作台…</p></div>;
 }
 
-function AuthScreen() {
+function AuthScreen({ initialError }: { initialError: string }) {
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(initialError);
   const [busy, setBusy] = useState(false);
   const [confirmationPending, setConfirmationPending] = useState(false);
 

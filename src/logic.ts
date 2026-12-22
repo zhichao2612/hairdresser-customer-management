@@ -1,5 +1,13 @@
 import type { Customer, MemberCharge, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
 
+export function shiftAppointmentDay(day: string, amount: -1 | 1): string {
+  const date = new Date(`${day}T12:00:00`);
+  const formatDay = () => `${String(date.getFullYear()).padStart(4, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  if (!Number.isFinite(date.getTime()) || formatDay() !== day) throw new Error("预约日期无效。");
+  date.setDate(date.getDate() + amount);
+  return formatDay();
+}
+
 export const reminderCategories = [
   { key: "haircut", label: "剪发", field: "haircut_amount_cents" },
   { key: "perm", label: "烫发", field: "perm_amount_cents" },

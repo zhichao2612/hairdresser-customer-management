@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import type { Session } from "@supabase/supabase-js";
 import type { PendingTransaction } from "./db";
 import { applyLedgerTransaction, completeServiceFollowUp, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
-import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, reminderCategories, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits, type ReminderCategory, type ReminderRules } from "./logic";
+import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, reminderCategories, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits, type ReminderCategory, type ReminderRules } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { Appointment, AppointmentStatus, Customer, FollowUpHistory, LedgerKind, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
 
@@ -1137,32 +1137,40 @@ function AppointmentsPage({ customers, readOnly, initialCustomerId, openComposer
   const [day, setDay] = useState(localDateInput());
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [loadingAppointments, setLoadingAppointments] = useState(true);
+  const [loadedDay, setLoadedDay] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [loadRevision, setLoadRevision] = useState(0);
   const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [updatingAppointmentId, setUpdatingAppointmentId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (openComposer && !loadingAppointments) setShowForm(true);
-  }, [openComposer, loadingAppointments]);
+    if (openComposer && !readOnly && !loadingAppointments && !loadError && loadedDay === day) setShowForm(true);
+  }, [openComposer, readOnly, loadingAppointments, loadError, loadedDay, day]);
 
   useEffect(() => {
     let active = true;
-    if (readOnly) {
+    setLoadedDay(null);
+    setLoadError("");
+    setError("");
+    if (readOnly || !day) {
       setAppointments([]);
       setLoadingAppointments(false);
       return () => { active = false; };
     }
     setLoadingAppointments(true);
-    setError("");
     void loadAppointmentsForDay(day).then((items) => {
-      if (active) setAppointments(items);
+      if (active) {
+        setAppointments(items);
+        setLoadedDay(day);
+      }
     }).catch((reason: unknown) => {
-      if (active) setError(reason instanceof Error ? reason.message : "读取预约失败。");
+      if (active) setLoadError(reason instanceof Error ? reason.message : "读取预约失败。");
     }).finally(() => {
       if (active) setLoadingAppointments(false);
     });
     return () => { active = false; };
-  }, [day, readOnly]);
+  }, [day, readOnly, loadRevision]);
 
   async function saveAppointment(input: NewGuestAppointment, customerId: string | null, requestId: string) {
     let appointment: Appointment;
@@ -1201,14 +1209,21 @@ function AppointmentsPage({ customers, readOnly, initialCustomerId, openComposer
     <section className="page-section">
       <p className="eyebrow">APPOINTMENT BOOK</p>
       <div className="page-title-row"><div><h1>预约日程</h1><p className="muted">每天 10:00–21:00 · 同一时段可预约多位顾客</p></div>
-        <button className="primary-button add-button" disabled={readOnly || loadingAppointments} onClick={() => setShowForm(true)}>＋ 预约</button>
+        <button className="primary-button add-button" disabled={readOnly || loadingAppointments || loadedDay !== day || !!loadError} onClick={() => setShowForm(true)}>＋ 预约</button>
       </div>
-      <label className="appointment-date-filter">查看日期<input type="date" value={day} onChange={(event) => setDay(event.target.value)} /></label>
+      <label className="appointment-date-filter">查看日期<input type="date" min="1900-01-01" max="9999-12-31" value={day} onChange={(event) => setDay(event.target.validity.valid ? event.target.value : "")} /></label>
+      <div className="appointment-day-navigation">
+        <button className="secondary-button" disabled={!day || day <= "1900-01-01"} onClick={() => setDay(shiftAppointmentDay(day, -1))}>前一天</button>
+        <button className="secondary-button" onClick={() => setDay(localDateInput())}>今天</button>
+        <button className="secondary-button" disabled={!day || day >= "9999-12-31"} onClick={() => setDay(shiftAppointmentDay(day, 1))}>后一天</button>
+      </div>
       {readOnly && <div className="notice neutral-notice">连接 Supabase 并应用预约迁移后，可以保存和查看预约记录。</div>}
       {!readOnly && !customers.length && <div className="notice neutral-notice">还没有顾客，可在预约时输入姓名创建非会员档案。</div>}
       {error && <div className="notice error-notice" role="alert">{error}<button onClick={() => setError("")}>知道了</button></div>}
+      {!day && <div className="notice neutral-notice">请选择有效的预约日期。</div>}
+      {!readOnly && loadError && <div className="notice error-notice" role="alert">读取预约失败：{loadError}<button onClick={() => setLoadRevision((current) => current + 1)}>重试</button></div>}
       {!readOnly && loadingAppointments && <div className="loading-line">正在读取当天预约…</div>}
-      {!readOnly && !loadingAppointments && !error && (
+      {!readOnly && !!day && !loadingAppointments && !loadError && loadedDay === day && (
         <div className="appointment-list">
           {appointments.map((appointment) => {
             const start = new Date(appointment.starts_at);

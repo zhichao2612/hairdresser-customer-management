@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
+import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
 import type { Customer, ReminderServiceRecord } from "./types";
 
 describe("customer business calculations", () => {
@@ -121,6 +121,15 @@ describe("customer business calculations", () => {
     expect(isWithinAppointmentWindow(599, 30)).toBe(false);
     expect(isWithinAppointmentWindow(1245, 30)).toBe(false);
     expect(isWithinAppointmentWindow(1260, 30)).toBe(false);
+  });
+
+  it("moves between local appointment days across months, leap days and years", () => {
+    expect(shiftAppointmentDay("2024-03-01", -1)).toBe("2024-02-29");
+    expect(shiftAppointmentDay("2025-02-28", 1)).toBe("2025-03-01");
+    expect(shiftAppointmentDay("2026-12-31", 1)).toBe("2027-01-01");
+    expect(shiftAppointmentDay("2026-03-08", 1)).toBe("2026-03-09");
+    expect(() => shiftAppointmentDay("", 1)).toThrow("预约日期无效");
+    expect(() => shiftAppointmentDay("2026-02-30", 1)).toThrow("预约日期无效");
   });
 
   it("classifies arrival more than five minutes early or late", () => {

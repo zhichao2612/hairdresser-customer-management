@@ -21,6 +21,32 @@ export async function exportTextBackup(): Promise<TextBackup> {
   return validateTextBackup(data, userId).backup;
 }
 
+export async function restoreTextBackup(backup: TextBackup, expectedUserId: string): Promise<void> {
+  if (!supabase || !navigator.onLine) throw new Error("需要联网并登录后才能恢复备份。");
+  const client = supabase;
+  const { summary } = validateTextBackup(backup);
+  if (summary.inconsistentBalances) throw new Error("备份余额与流水不一致，请先人工核对，不能自动恢复。");
+  if (Object.values(summary.counts).every((count) => count === 0)) throw new Error("空备份没有可恢复的数据。");
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录。");
+  if (userData.user.id !== expectedUserId) throw new Error("登录账号已改变，请刷新页面并重新核对目标账号。");
+  const pending = await customerCache.pendingTransactions.where("user_id").equals(userData.user.id).count();
+  if (pending) throw new Error("存在尚待核对的会员交易，请先核对交易结果。");
+  const callRestore = async () => await client.rpc("restore_text_backup", { p_backup: backup, p_expected_user_id: expectedUserId });
+  const { data, error } = await callRestore().catch(() => {
+    throw new Error("恢复结果未确认，请先刷新并核对当前账号，切勿直接重复恢复。");
+  });
+  if (error) {
+    if (error.code === "PGRST202" || error.code === "42883") throw new Error("数据库尚未安装 0010 恢复更新。");
+    if (error.message.includes("Restore requires an empty account")) throw new Error("当前账号已有数据，不能覆盖或合并恢复。");
+    throw new Error(`恢复结果未确认，请先刷新并核对当前账号，切勿直接重复恢复。${error.message}`);
+  }
+  if (!data || data.restored !== true || !data.counts
+    || Object.entries(summary.counts).some(([name, count]) => data.counts[name] !== count)) {
+    throw new Error("服务器未确认完整恢复，请先刷新并核对当前账号，切勿直接重复恢复。");
+  }
+}
+
 export interface CustomerMedia {
   name: string;
   kind: "image" | "video";

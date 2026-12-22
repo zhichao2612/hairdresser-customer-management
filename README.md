@@ -24,7 +24,7 @@ npm run dev
 2. 在 SQL Editor 执行 `supabase/migrations/0001_initial_schema.sql`。
 3. 依次执行 `0002_service_record_amounts.sql`、`0003_transaction_discount_updates.sql`、`0004_appointment_arrival_tracking.sql`，分别启用服务金额、消费时折扣原子更新和预约到店记录。
 4. 从项目设置取得 Project URL 和 anon/publishable key，写入 `.env.local` 的 `VITE_SUPABASE_URL` 与 `VITE_SUPABASE_ANON_KEY`。
-5. 文字备份功能另需在前述迁移及 0008 后执行 `0009_text_backup_export.sql`；它只添加读取快照的函数，不会清空数据。应用内恢复尚未开放，详细限制见 [BACKUP.md](BACKUP.md)。
+5. 文字备份功能另需在前述迁移及 0008 后执行 `0009_text_backup_export.sql`；空账号恢复代码需要后续执行 `0010_restore_text_backup.sql`。它们不清空数据；恢复仅支持空账号且尚未在真实云端验收，详细限制见 [BACKUP.md](BACKUP.md)。
 6. 在 Authentication → URL Configuration 的 Redirect URLs 中添加应用完整 HTTPS 地址（可使用 `https://你的当前预览域名/**`）。注册/重发验证邮件会显式回跳到当前应用地址；只添加自己控制且信任的域名。
 7. 重启应用并注册个人账号。不要把 `.env.local`、服务密钥或顾客资料提交到 GitHub。
 

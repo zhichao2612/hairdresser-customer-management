@@ -46,7 +46,7 @@ vi.mock("./supabase", () => ({
   }
 }));
 
-import { applyLedgerTransaction, completeServiceFollowUp, createGuestAppointment, exportTextBackup, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadMonthlyRecharges, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, updateAppointmentStatus, updateCustomer } from "./data";
+import { applyLedgerTransaction, completeServiceFollowUp, createGuestAppointment, exportTextBackup, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadMonthlyRecharges, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, restoreTextBackup, updateAppointmentStatus, updateCustomer } from "./data";
 
 describe("text backup export", () => {
   beforeEach(() => {
@@ -80,6 +80,37 @@ describe("text backup export", () => {
     mocks.pending.clear();
     vi.stubGlobal("navigator", { onLine: false });
     await expect(exportTextBackup()).rejects.toThrow("联网");
+  });
+
+  it("binds a restore to the displayed account and requires exact server counts", async () => {
+    const backup = {
+      version: 1 as const, user_id: "source-user", exported_at: "2026-01-01T00:00:00Z",
+      tables: { customers: [{ id: "c", user_id: "source-user", balance_cents: "0" }], ledger_transactions: [], service_records: [], appointments: [], follow_up_tasks: [], service_follow_up_history: [] }
+    };
+    const counts = { customers: 1, ledger_transactions: 0, service_records: 0, appointments: 0, follow_up_tasks: 0, service_follow_up_history: 0 };
+    await expect(restoreTextBackup(backup, "other-account")).rejects.toThrow("账号已改变");
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    mocks.rpc.mockResolvedValueOnce({ data: { restored: true, counts }, error: null })
+      .mockResolvedValueOnce({ data: { restored: true, counts: { ...counts, customers: 0 } }, error: null })
+      .mockRejectedValueOnce(new Error("network"));
+    await expect(restoreTextBackup(backup, "test-user")).resolves.toBeUndefined();
+    expect(mocks.rpc).toHaveBeenCalledWith("restore_text_backup", { p_backup: backup, p_expected_user_id: "test-user" });
+    await expect(restoreTextBackup(backup, "test-user")).rejects.toThrow("切勿直接重复恢复");
+    await expect(restoreTextBackup(backup, "test-user")).rejects.toThrow("切勿直接重复恢复");
+  });
+
+  it("blocks inconsistent balances and explains missing migration or a nonempty target", async () => {
+    const backup = {
+      version: 1 as const, user_id: "source-user", exported_at: "2026-01-01T00:00:00Z",
+      tables: { customers: [{ id: "c", user_id: "source-user", balance_cents: "1" }], ledger_transactions: [], service_records: [], appointments: [], follow_up_tasks: [], service_follow_up_history: [] }
+    };
+    await expect(restoreTextBackup(backup, "test-user")).rejects.toThrow("余额与流水不一致");
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    backup.tables.customers[0].balance_cents = "0";
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: "PGRST202", message: "missing function" } })
+      .mockResolvedValueOnce({ data: null, error: { code: "P0001", message: "Restore requires an empty account" } });
+    await expect(restoreTextBackup(backup, "test-user")).rejects.toThrow("0010");
+    await expect(restoreTextBackup(backup, "test-user")).rejects.toThrow("已有数据");
   });
 });
 

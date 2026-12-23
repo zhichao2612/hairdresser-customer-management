@@ -3,7 +3,7 @@ import type { Session } from "@supabase/supabase-js";
 import { decryptTextBackup, encryptTextBackup, validateTextBackup, type BackupSummary, type TextBackup } from "./backup";
 import { customerCache, type PendingTransaction } from "./db";
 import { applyLedgerTransaction, completeServiceFollowUp, createAppointment, createCustomer, createGuestAppointment, createServiceRecord, exportTextBackup, getCustomerMediaUrl, getPendingLedgerTransaction, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadMonthlyRecharges, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, restoreTextBackup, updateAppointmentStatus, updateCustomer, type CustomerMedia } from "./data";
-import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isLowMemberBalance, isWithinAppointmentWindow, parseAmountToCents, parseTextAssistantCommand, parseTextChargeCommand, reminderCategories, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeMonthlyRecharges, summarizeServiceCategories, summarizeServiceVisits, type ReminderCategory, type ReminderRules } from "./logic";
+import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, effectiveMemberDiscount, formatMoney, isLowMemberBalance, isWithinAppointmentWindow, parseAmountToCents, parseTextAssistantCommand, parseTextChargeCommand, reminderCategories, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeMonthlyRecharges, summarizeServiceCategories, summarizeServiceVisits, type ReminderCategory, type ReminderRules } from "./logic";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { Appointment, AppointmentStatus, Customer, FollowUpHistory, LedgerKind, MemberCardType, NewCustomer, NewGuestAppointment, NewServiceRecord, PaymentMethod, ReminderServiceRecord, ServiceRecord, TextAssistantCommand, TextChargePreview } from "./types";
 
@@ -52,6 +52,10 @@ function memberCardTypeLabel(type: MemberCardType | undefined): string {
 
 function memberDiscountLabel(discountPercent: number | null): string {
   return discountPercent === null || discountPercent === 100 ? "原价" : `${discountPercent / 10} 折`;
+}
+
+function customerFilterDiscount(customer: Customer): number | null {
+  return customer.member_card_type === "original_price" ? 100 : customer.discount_percent;
 }
 
 function getFixedMemberCardTerms(type: MemberCardType): { amountCents: number; discountPercent: number } | null {
@@ -342,8 +346,13 @@ function Workspace({ session }: { session: Session | null }) {
     }
     const preview = parseTextChargeCommand(text);
     if (preview) {
+      const matches = customers.filter((customer) => customer.customer_type !== "non_member" &&
+        [customer.full_name, customer.wechat_name, customer.wechat_note]
+          .some((value) => value?.trim() === preview.customerName));
+      const originalCard = matches.length === 1 && matches[0].member_card_type === "original_price";
       setAssistantText(text);
-      setAssistantPreview(preview);
+      setAssistantPreview(originalCard ? { ...preview, discountPercent: 100, amountCents: preview.originalCents } : preview);
+      if (originalCard) setAssistantMessage("该会员使用原价消费卡，本次按原价计算。");
       setAssistantAttempted(true);
       return;
     }
@@ -713,7 +722,7 @@ function HomePage({ customers, lowBalanceCustomerIds, readOnly, onOpenCustomers,
           <button className="recent-customer" key={customer.id} onClick={() => onSelect(customer)}>
             <Initial name={customer.full_name} />
             <span className="recent-main"><strong>{customer.full_name}</strong><small>{customer.wechat_name || "未填写微信名称"} · {daysSince(customer.last_visit_at)} 天前</small></span>
-            <span className="recent-trailing">{customer.customer_type === "non_member" ? "非会员" : memberDiscountLabel(customer.discount_percent)}<b>›</b></span>
+            <span className="recent-trailing">{customer.customer_type === "non_member" ? "非会员" : memberDiscountLabel(effectiveMemberDiscount(customer.member_card_type, customer.discount_percent))}<b>›</b></span>
           </button>
         )) : <EmptyState title="还没有顾客资料" detail="添加顾客后，这里会显示最近到店情况。" />}
       </div>
@@ -946,12 +955,12 @@ function CustomersPage({ customers, allCustomers, customerType, onCustomerType, 
     if (lowBalanceOnly) setDiscountFilter("all");
   }, [lowBalanceOnly]);
   const isType = (customer: Customer) => customerType === "non_member" ? customer.customer_type === "non_member" : customer.customer_type !== "non_member";
-  const discountOptions = [...new Set(allCustomers.filter(isType).map((customer) => customer.discount_percent))]
+  const discountOptions = [...new Set(allCustomers.filter(isType).map(customerFilterDiscount))]
     .sort((a, b) => (a ?? 101) - (b ?? 101));
   const visibleCustomers = customers.filter((customer) => isType(customer) &&
     (customerType === "non_member" || discountFilter === "all" || (discountFilter === "none"
-      ? customer.discount_percent === null
-      : customer.discount_percent === Number(discountFilter)))
+      ? customerFilterDiscount(customer) === null
+      : customerFilterDiscount(customer) === Number(discountFilter)))
   );
   return (
     <section className="page-section">
@@ -980,7 +989,7 @@ function CustomersPage({ customers, allCustomers, customerType, onCustomerType, 
           <button className="customer-row" key={customer.id} onClick={() => onSelect(customer)}>
             <Initial name={customer.full_name} />
             <span className="customer-main"><strong>{customer.full_name}</strong><small>{customer.wechat_name || customer.wechat_note || "暂无微信备注"}</small></span>
-            <span className="customer-meta">{customerType === "member" ? <><strong>{memberDiscountLabel(customer.discount_percent)}</strong><small>余额 {formatMoney(customer.balance_cents)}{lowBalanceCustomerIds.has(customer.id) ? " · 余额较低" : ""}</small></> : <strong>非会员</strong>}</span>
+            <span className="customer-meta">{customerType === "member" ? <><strong>{memberDiscountLabel(effectiveMemberDiscount(customer.member_card_type, customer.discount_percent))}</strong><small>余额 {formatMoney(customer.balance_cents)}{lowBalanceCustomerIds.has(customer.id) ? " · 余额较低" : ""}</small></> : <strong>非会员</strong>}</span>
             <span className="chevron">›</span>
           </button>
         ))}
@@ -1048,13 +1057,13 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
     }
   }, [commandDays, customers, now, records, reminderRules]);
 
-  const discountOptions = [...new Set(customers.filter((customer) => customer.customer_type !== "non_member").map((customer) => customer.discount_percent))]
+  const discountOptions = [...new Set(customers.filter((customer) => customer.customer_type !== "non_member").map(customerFilterDiscount))]
     .sort((a, b) => (a ?? 101) - (b ?? 101));
   const filteredDueCustomers = reminderSummary.due.filter(({ customer }) => {
     if (discountFilter === "all") return true;
     if (customer.customer_type === "non_member") return false;
-    if (discountFilter === "none") return customer.discount_percent === null;
-    return customer.discount_percent === Number(discountFilter);
+    if (discountFilter === "none") return customerFilterDiscount(customer) === null;
+    return customerFilterDiscount(customer) === Number(discountFilter);
   });
 
   return (
@@ -1081,7 +1090,7 @@ function InvitesPage({ customers, commandDays, reminderRules, readOnly, onSelect
               <button className="customer-row" onClick={() => onSelect(customer)}>
                 <Initial name={customer.full_name} />
                 <span className="customer-main"><strong>{customer.full_name}</strong><small>{reasons.join(" · ")}</small></span>
-                <span className="customer-meta"><strong>{customer.customer_type === "non_member" ? "非会员" : memberDiscountLabel(customer.discount_percent)}</strong><small>{customer.last_visit_at ? `${daysSince(customer.last_visit_at)} 天前到店` : "暂无到店记录"}</small></span>
+                <span className="customer-meta"><strong>{customer.customer_type === "non_member" ? "非会员" : memberDiscountLabel(effectiveMemberDiscount(customer.member_card_type, customer.discount_percent))}</strong><small>{customer.last_visit_at ? `${daysSince(customer.last_visit_at)} 天前到店` : "暂无到店记录"}</small></span>
                 <span className="chevron">›</span>
               </button>
               <button className="secondary-button follow-up-action" onClick={() => setMessageCustomer(customer)}>编辑回访话术</button>
@@ -1623,7 +1632,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
         <Initial name={customer.full_name} large />
         <h1>{customer.full_name}</h1>
         <p className="muted">{customer.wechat_name || "微信名称未填写"}{customer.wechat_note ? ` · ${customer.wechat_note}` : ""}</p>
-        <div className="tag-row">{isGuest ? <span className="soft-tag">非会员</span> : <span className="soft-tag">{memberDiscountLabel(customer.discount_percent)}会员</span>}{customer.tags?.map((tag) => <span className="soft-tag" key={tag}>{tag}</span>)}</div>
+        <div className="tag-row">{isGuest ? <span className="soft-tag">非会员</span> : <span className="soft-tag">{memberDiscountLabel(effectiveMemberDiscount(customer.member_card_type, customer.discount_percent))}会员</span>}{customer.tags?.map((tag) => <span className="soft-tag" key={tag}>{tag}</span>)}</div>
         <button className="secondary-button edit-profile-button" disabled={readOnly} onClick={onEdit}>编辑资料</button>
       </div>
 
@@ -2070,7 +2079,7 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
   const selectedCardTerms = getFixedMemberCardTerms(memberCardType);
-  const formDiscountPercent = discount.trim() ? Number(discount) : selectedCardTerms?.discountPercent ?? 100;
+  const formDiscountPercent = effectiveMemberDiscount(memberCardType, discount.trim() ? Number(discount) : selectedCardTerms?.discountPercent ?? null);
   function changeMemberCardType(type: MemberCardType) {
     setMemberCardType(type);
     const terms = getFixedMemberCardTerms(type);
@@ -2168,7 +2177,7 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
           </>}
           {memberCardType === "other"
             ? <label>会员折扣（百分比，100 表示原价）<input type="number" min="0" max="100" step="1" value={discount} onChange={(event) => setDiscount(event.target.value)} placeholder="例如 60 表示六折" /></label>
-            : <div className="balance-preview">按原价扣款，不打折</div>}
+            : !selectedCardTerms && <div className="balance-preview">{formDiscountPercent === 100 ? "按原价扣款，不打折" : `按 ${memberDiscountLabel(formDiscountPercent)} 扣款`}</div>}
           <p className="security-caption">余额低于或等于办卡金额的 25% 时提醒。卡类型和金额只作档案与提醒基准；500 送 500 的赠送余额需另记流水，次卡次数需手动维护。</p>
         </>}
         <label>偏好备注<textarea value={preference} onChange={(event) => setPreference(event.target.value)} rows={2} placeholder="例如：喜欢自然蓬松" /></label>
@@ -2336,7 +2345,8 @@ function TransactionForm({ kind, customer, readOnly, initialAmountCents, initial
   const [operationKind, setOperationKind] = useState(kind);
   const [amount, setAmount] = useState(initialAmountCents ? (initialAmountCents / 100).toFixed(2) : "");
   const [note, setNote] = useState(initialNote ?? "");
-  const [discountChanged, setDiscountChanged] = useState(initialDiscountPercent !== null && initialDiscountPercent !== undefined && initialDiscountPercent !== customer.discount_percent);
+  const isOriginalCard = customer.member_card_type === "original_price";
+  const [discountChanged, setDiscountChanged] = useState(!isOriginalCard && initialDiscountPercent !== null && initialDiscountPercent !== undefined && initialDiscountPercent !== customer.discount_percent);
   const [discountValue, setDiscountValue] = useState(initialDiscountPercent?.toString() ?? customer.discount_percent?.toString() ?? "");
   const [saveDiscountToProfile, setSaveDiscountToProfile] = useState(false);
   const [pendingTransaction, setPendingTransaction] = useState<PendingTransaction | null>(null);
@@ -2378,9 +2388,9 @@ function TransactionForm({ kind, customer, readOnly, initialAmountCents, initial
     return () => { active = false; };
   }, [customer.id]);
   const enteredAmountCents = parseAmountToCents(amount);
-  const currentDiscountPercent = customer.discount_percent ?? 100;
+  const currentDiscountPercent = effectiveMemberDiscount(customer.member_card_type, customer.discount_percent);
   const selectedDiscountPercent = discountValue.trim() === "" ? 100 : Number(discountValue);
-  const appliedDiscountPercent = discountChanged ? selectedDiscountPercent : currentDiscountPercent;
+  const appliedDiscountPercent = isOriginalCard ? 100 : discountChanged ? selectedDiscountPercent : currentDiscountPercent;
   const discountValid = Number.isInteger(appliedDiscountPercent) && appliedDiscountPercent >= 0 && appliedDiscountPercent <= 100;
   const originalAmountCents = operationKind === "charge" ? enteredAmountCents : null;
   const calculatedChargeCents = operationKind === "charge" && enteredAmountCents !== null && discountValid
@@ -2396,7 +2406,7 @@ function TransactionForm({ kind, customer, readOnly, initialAmountCents, initial
   const amountValue = amountCents ?? 0;
   const updateDiscount = submitted && pendingTransaction
     ? Boolean(pendingTransaction.update_discount)
-    : discountChanged && saveDiscountToProfile;
+    : !isOriginalCard && discountChanged && saveDiscountToProfile;
   const discountToSave = submitted && pendingTransaction
     ? pendingTransaction.discount_percent ?? null
     : updateDiscount
@@ -2468,12 +2478,12 @@ function TransactionForm({ kind, customer, readOnly, initialAmountCents, initial
         {!pendingLoaded && <div className="notice neutral-notice">正在检查是否有待核对的交易…</div>}
         {submitted && pendingLoaded && !pendingError && <div className="notice warning-notice">发现一笔未确认结果的交易。为避免重复记账，请用相同内容重试完成核对。</div>}
         {duplicateWarning && <label className="confirm-check duplicate-check"><input type="checkbox" checked={confirmDuplicate} onChange={(event) => setConfirmDuplicate(event.target.checked)} />我确认这是另一笔真实交易，继续记账</label>}
-        <div className="form-customer"><Initial name={customer.full_name} /><span><b>{customer.full_name}</b><small>当前余额 {formatMoney(customer.balance_cents)} · 当前折扣 {memberDiscountLabel(customer.discount_percent)}</small></span></div>
+        <div className="form-customer"><Initial name={customer.full_name} /><span><b>{customer.full_name}</b><small>当前余额 {formatMoney(customer.balance_cents)} · 当前折扣 {memberDiscountLabel(currentDiscountPercent)}</small></span></div>
         <label>{operationKind === "charge" ? "项目原价（元）" : "续费金额（元）"}<input type="number" inputMode="decimal" step="0.01" min="0.01" required autoFocus disabled={submitted} value={amount} onChange={(event) => { setAmount(event.target.value); setConfirmed(false); }} placeholder="0.00" /></label>
         {operationKind === "charge" && (
           <>
-            <label className="confirm-check"><input type="checkbox" disabled={submitted} checked={discountChanged} onChange={(event) => { setDiscountChanged(event.target.checked); setConfirmed(false); }} />本次消费使用不同折扣</label>
-            {discountChanged && <>
+            {!isOriginalCard && <label className="confirm-check"><input type="checkbox" disabled={submitted} checked={discountChanged} onChange={(event) => { setDiscountChanged(event.target.checked); setConfirmed(false); }} />本次消费使用不同折扣</label>}
+            {!isOriginalCard && discountChanged && <>
               <label>本次折扣（百分比，60 表示六折）<input type="number" min="0" max="100" step="1" disabled={submitted} value={discountValue} onChange={(event) => { setDiscountValue(event.target.value); setConfirmed(false); }} placeholder="留空表示原价" /></label>
               <label className="confirm-check"><input type="checkbox" disabled={submitted} checked={saveDiscountToProfile} onChange={(event) => { setSaveDiscountToProfile(event.target.checked); setConfirmed(false); }} />将新折扣保存到会员资料</label>
             </>}
@@ -2486,7 +2496,7 @@ function TransactionForm({ kind, customer, readOnly, initialAmountCents, initial
         )}
         {valid && <div className={`balance-preview ${sufficient ? "" : "danger-text"}`}>{pendingTransaction ? "交易结果待核对，余额以服务器返回为准" : <>{operationKind === "charge" ? "消费后余额" : "续费后余额"}　{formatMoney(nextBalance)}{!sufficient && " · 余额不足，请先充值"}</>}</div>}
         {operationKind === "recharge" && <label>收款方式<select disabled={submitted} value={paymentMethod} onChange={(event) => { setPaymentMethod(event.target.value as PaymentMethod); setConfirmed(false); }}><option value="wechat">微信</option><option value="cash">现金</option><option value="other">其他</option></select></label>}
-        {operationKind === "recharge" && <div className="discount-update-block">
+        {operationKind === "recharge" && !isOriginalCard && <div className="discount-update-block">
           <label className="confirm-check"><input type="checkbox" disabled={submitted} checked={discountChanged} onChange={(event) => { setDiscountChanged(event.target.checked); setConfirmed(false); }} />本次续费同时调整会员折扣</label>
           {discountChanged && <>
             <label>续费后折扣（百分比，60 表示六折）<input type="number" min="0" max="100" step="1" disabled={submitted} value={discountValue} onChange={(event) => { setDiscountValue(event.target.value); setConfirmed(false); }} placeholder="留空表示取消折扣" /></label>

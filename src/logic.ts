@@ -1,4 +1,8 @@
-import type { Customer, MemberCharge, MemberRecharge, ReminderServiceRecord, ServiceRecord, TextAssistantCommand, TextChargePreview } from "./types";
+import type { Customer, MemberCardType, MemberCharge, MemberRecharge, ReminderServiceRecord, ServiceRecord, TextAssistantCommand, TextChargePreview } from "./types";
+
+export function effectiveMemberDiscount(cardType: MemberCardType | null | undefined, discountPercent: number | null): number {
+  return cardType === "original_price" ? 100 : discountPercent ?? 100;
+}
 
 export function shiftAppointmentDay(day: string, amount: -1 | 1): string {
   const date = new Date(`${day}T12:00:00`);

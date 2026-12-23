@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isLowMemberBalance, isWithinAppointmentWindow, parseAmountToCents, parseTextAssistantCommand, parseTextChargeCommand, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeMonthlyRecharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
+import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, effectiveMemberDiscount, formatMoney, isLowMemberBalance, isWithinAppointmentWindow, parseAmountToCents, parseTextAssistantCommand, parseTextChargeCommand, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeMonthlyRecharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
 import type { Customer, MemberRecharge, ReminderServiceRecord } from "./types";
 
 describe("customer business calculations", () => {
@@ -142,6 +142,14 @@ describe("customer business calculations", () => {
     expect(formatMoney(76800)).toBe("¥768.00");
     expect(() => calculateDiscountedCents(-1, 60)).toThrow(RangeError);
     expect(() => calculateDiscountedCents(1000, 101)).toThrow(RangeError);
+  });
+
+  it("uses the member discount for discount cards and full price for original-price cards", () => {
+    for (const [card, percent] of [["discount_1500", 80], ["discount_3000", 70], ["discount_5000", 60], ["discount_10000", 50]] as const) {
+      expect(calculateDiscountedCents(10000, effectiveMemberDiscount(card, percent))).toBe(percent * 100);
+    }
+    expect(calculateDiscountedCents(10000, effectiveMemberDiscount("original_price", 60))).toBe(10000);
+    expect(effectiveMemberDiscount("other", 65)).toBe(65);
   });
 
   it("parses service amounts as integer cents and rejects invalid precision", () => {

@@ -6,7 +6,7 @@
 
 项目正在开发中。当前代码提供可安装 PWA、顾客工作台、服务记录、文字助手、会员折扣/消费确认、待邀约和预约记录。**应用新数据库迁移并完成个人 Supabase 与 iPhone 验收之前，不要录入真实顾客资料，也不要把当前版本当作正式生产系统。** 尚未完成的功能见 [ROADMAP.md](ROADMAP.md)。
 
-会员卡字段迁移和上线前操作步骤见 [SUPABASE_MEMBER_CARDS_GUIDE.md](SUPABASE_MEMBER_CARDS_GUIDE.md)。
+会员卡字段迁移和上线前操作步骤见 [SUPABASE_MEMBER_CARDS_GUIDE.md](SUPABASE_MEMBER_CARDS_GUIDE.md)。GitHub Pages 预定网址为 `https://zhichao2612.github.io/hairdresser-customer-management/`；需先在仓库 Settings → Pages 将 Build and deployment source 设为 GitHub Actions。
 
 ## 本地预览
 

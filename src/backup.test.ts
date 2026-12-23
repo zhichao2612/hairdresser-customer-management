@@ -64,4 +64,15 @@ describe("encrypted text backup", () => {
       tables: { ...data.tables, customers: [{ ...customer, haircut_count_remaining: 11 }] }
     })).toThrow("剪发次卡资料无效");
   });
+
+  it("preserves opening dates while accepting backups made before the field existed", async () => {
+    const old = fictionalBackup();
+    expect(validateTextBackup(old).backup).toEqual(old);
+    const withDate = {
+      ...old,
+      tables: { ...old.tables, customers: [{ ...old.tables.customers[0], member_card_opened_date: "2020-02-29" }] }
+    };
+    const encoded = await encryptTextBackup(validateTextBackup(withDate).backup, "fictional-password");
+    expect((await decryptTextBackup(encoded, "fictional-password")).backup).toEqual(withDate);
+  });
 });

@@ -3,6 +3,7 @@ export interface Customer {
   customer_type?: "member" | "non_member";
   member_card_type?: MemberCardType | null;
   member_card_amount_cents?: number | null;
+  member_card_opened_date?: string | null;
   haircut_count_total?: number | null;
   haircut_count_remaining?: number | null;
   full_name: string;
@@ -25,6 +26,7 @@ export interface Customer {
 export interface NewCustomer {
   member_card_type?: MemberCardType;
   member_card_amount_cents?: number | null;
+  member_card_opened_date?: string | null;
   haircut_count_total?: number | null;
   haircut_count_remaining?: number | null;
   full_name: string;

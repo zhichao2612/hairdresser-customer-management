@@ -46,7 +46,47 @@ vi.mock("./supabase", () => ({
   }
 }));
 
-import { applyLedgerTransaction, completeServiceFollowUp, createGuestAppointment, exportTextBackup, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadMonthlyRecharges, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, restoreTextBackup, updateAppointmentStatus, updateCustomer } from "./data";
+import { applyLedgerTransaction, completeServiceFollowUp, createCustomer, createGuestAppointment, exportTextBackup, getCustomerMediaUrl, listCustomerMedia, loadAppointmentsForDay, loadCustomerAppointments, loadCustomerCharges, loadCustomerFollowUpHistory, loadCustomers, loadMonthlyRecharges, loadReminderRecordsWithStatus, loadReminderServiceRecords, loadServiceRecords, restoreTextBackup, updateAppointmentStatus, updateCustomer } from "./data";
+
+describe("member card opening date", () => {
+  const input = {
+    full_name: "虚构顾客", wechat_name: null, wechat_note: null, phone: null, discount_percent: 80,
+    notes: null, preference: null, important_note: null, member_card_opened_date: "2020-02-29"
+  };
+  beforeEach(() => {
+    mocks.from.mockReset();
+    mocks.put.mockReset().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { onLine: true });
+  });
+
+  it("saves a historical opening date and reports a missing database migration", async () => {
+    const query = {
+      insert: vi.fn().mockReturnThis(), select: vi.fn().mockReturnThis(),
+      single: vi.fn().mockResolvedValueOnce({ data: { id: "c1", ...input }, error: null })
+        .mockResolvedValueOnce({ data: null, error: { code: "PGRST204", message: "member_card_opened_date missing" } })
+    };
+    mocks.from.mockReturnValue(query);
+    await expect(createCustomer(input)).resolves.toMatchObject({ member_card_opened_date: "2020-02-29" });
+    expect(query.insert).toHaveBeenCalledWith({ ...input, user_id: "test-user" });
+    await expect(createCustomer(input)).rejects.toThrow("0012");
+  });
+
+  it("guards edits and clearing of opening dates against stale customer data", async () => {
+    const query = {
+      update: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), select: vi.fn().mockReturnThis(),
+      single: vi.fn().mockResolvedValueOnce({ data: { id: "c1", ...input }, error: null })
+        .mockResolvedValueOnce({ data: { id: "c1", ...input, member_card_opened_date: null }, error: null })
+        .mockResolvedValueOnce({ data: null, error: { code: "PGRST116", message: "no rows" } })
+    };
+    mocks.from.mockReturnValue(query);
+    await expect(updateCustomer("c1", input, "version")).resolves.toMatchObject({ member_card_opened_date: "2020-02-29" });
+    expect(query.eq).toHaveBeenCalledWith("updated_at", "version");
+    await expect(updateCustomer("c1", { ...input, member_card_opened_date: null }, "version")).resolves.toMatchObject({ member_card_opened_date: null });
+    expect(query.update).toHaveBeenLastCalledWith({ ...input, member_card_opened_date: null });
+    await expect(updateCustomer("c1", { ...input, member_card_opened_date: null }, "version")).rejects.toThrow("已改变或无法访问");
+    await expect(updateCustomer("c1", input)).rejects.toThrow("重新读取顾客资料");
+  });
+});
 
 describe("text backup export", () => {
   beforeEach(() => {

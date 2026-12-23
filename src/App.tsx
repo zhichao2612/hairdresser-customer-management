@@ -1641,6 +1641,7 @@ function CustomerDetail({ customer, readOnly, onBack, onEdit, onAppointment, onR
 
       <div className="detail-card">
         {!isGuest && <div className="detail-line"><span>会员卡类型</span><strong>{memberCardTypeLabel(memberCardType)}</strong></div>}
+        {!isGuest && <div className="detail-line"><span>办卡日期</span><strong>{customer.member_card_opened_date === undefined ? "需更新数据库" : customer.member_card_opened_date || "未填写"}</strong></div>}
         {!isGuest && memberCardAmountCents !== null && <div className="detail-line"><span>办卡金额 · 低余额提醒线</span><strong>{formatMoney(memberCardAmountCents)} · {formatMoney(Math.floor(memberCardAmountCents / 4))}</strong></div>}
         {!isGuest && memberCardType === "haircut_count" && <div className="detail-line"><span>剪发次数</span><strong>{customer.haircut_count_remaining ?? 0} / {customer.haircut_count_total ?? 0} 次</strong></div>}
         <div className="detail-line"><span>最近到店</span><strong>{customer.last_visit_at ? new Date(customer.last_visit_at).toLocaleDateString("zh-CN") : "暂无记录"}{visitDays !== null && <small> · {visitDays} 天前</small>}</strong></div>
@@ -2047,6 +2048,7 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
     const cents = initialCustomer?.member_card_amount_cents ?? initialCardTerms?.amountCents;
     return cents ? (cents / 100).toFixed(2) : "";
   });
+  const [cardOpenedDate, setCardOpenedDate] = useState(initialCustomer?.member_card_opened_date ?? "");
   const [haircutCountTotal, setHaircutCountTotal] = useState(
     initialCustomer?.haircut_count_total?.toString() ?? ""
   );
@@ -2098,6 +2100,8 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
         ...(isMember ? {
           member_card_type: memberCardType,
           member_card_amount_cents: amountCents,
+          ...(cardOpenedDate !== (initialCustomer?.member_card_opened_date ?? "")
+            ? { member_card_opened_date: cardOpenedDate || null } : {}),
           haircut_count_total: totalHaircuts,
           haircut_count_remaining: remainingHaircuts
         } : {}),
@@ -2128,6 +2132,8 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
         <label>微信备注<input value={wechatNote} onChange={(event) => setWechatNote(event.target.value)} placeholder="选填" /></label>
         <label>手机号<input type="tel" inputMode="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="选填" /></label>
         {initialCustomer?.customer_type !== "non_member" && <>
+          <label>办卡日期（选填）<input type="date" value={cardOpenedDate} onChange={(event) => setCardOpenedDate(event.target.value)} /></label>
+          <p className="security-caption">老会员可填写原来的办卡日期；不确定时可留空，之后再补。</p>
           <label>会员卡类型<select value={memberCardType} onChange={(event) => {
             const type = memberCardTypeOptions.find((option) => option.value === event.target.value)?.value;
             if (type) changeMemberCardType(type);

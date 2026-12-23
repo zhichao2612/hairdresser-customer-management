@@ -27,7 +27,7 @@ npm run dev
 3. 依次执行 `0002_service_record_amounts.sql`、`0003_transaction_discount_updates.sql`、`0004_appointment_arrival_tracking.sql`，分别启用服务金额、消费时折扣原子更新和预约到店记录。
 4. 从项目设置取得 Project URL 和 anon/publishable key，写入 `.env.local` 的 `VITE_SUPABASE_URL` 与 `VITE_SUPABASE_ANON_KEY`。
 5. 文字备份功能另需在前述迁移及 0008 后执行 `0009_text_backup_export.sql`；空账号恢复代码需要后续执行 `0010_restore_text_backup.sql`。它们不清空数据；恢复仅支持空账号且尚未在真实云端验收，详细限制见 [BACKUP.md](BACKUP.md)。
-6. 按顺序执行 `0011_member_card_types.sql`，启用会员卡类型、办卡金额、剪发次数和 25% 余额提醒字段。
+6. 按顺序执行 `0011_member_card_types.sql` 和 `0012_member_card_opened_date.sql`，启用会员卡类型、办卡金额、剪发次数、办卡日期和余额提醒字段。
 7. 部署工作流需要 `VITE_SUPABASE_URL` 和 `VITE_SUPABASE_ANON_KEY`。在 GitHub 仓库 **Settings → Secrets and variables → Actions** 添加同名 Repository secrets；仅使用 Supabase publishable/anon key，绝不能放入 `service_role` 密钥。未配置时网站保持只读演示模式。
 8. 在 Supabase Authentication → URL Configuration 的 Redirect URLs 中添加 `https://zhichao2612.github.io/hairdresser-customer-management/`。注册/重发验证邮件会回跳到这个项目路径；只允许该确切受控网址。
 9. 重启本地应用并注册个人账号。不要把 `.env.local`、服务密钥或顾客资料提交到 GitHub。

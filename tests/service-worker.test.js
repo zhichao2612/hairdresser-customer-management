@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 const source = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
 
-function createWorker(fetch) {
+function createWorker(fetch, scope = "https://example.test/") {
   const handlers = {};
   const entries = new Map();
   const put = vi.fn(async (key, response) => {
@@ -16,7 +16,8 @@ function createWorker(fetch) {
   };
   const self = {
     addEventListener: (name, handler) => { handlers[name] = handler; },
-    location: { origin: "https://example.test" }
+    location: { origin: "https://example.test" },
+    registration: { scope }
   };
   runInNewContext(source, { self, caches, fetch, Response, URL, console });
 
@@ -90,5 +91,26 @@ describe("service worker offline shell", () => {
     release();
     await navigation.finished;
     expect(finished).toHaveBeenCalledOnce();
+  });
+
+  it("uses the GitHub Pages project path for the offline shell and assets", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response("project shell"))
+      .mockResolvedValueOnce(new Response("project asset"))
+      .mockRejectedValueOnce(new Error("offline"));
+    const worker = createWorker(fetch, "https://example.test/hairdresser-customer-management/");
+
+    const navigation = worker.request("https://example.test/hairdresser-customer-management/");
+    expect(await (await navigation.response).text()).toBe("project shell");
+    await navigation.finished;
+    expect(fetch.mock.calls[0][0].url).toBe("https://example.test/hairdresser-customer-management/");
+    expect([...worker.entries.keys()]).toContain("/hairdresser-customer-management/index.html");
+
+    const asset = worker.request("https://example.test/hairdresser-customer-management/assets/app.js", "no-cors");
+    expect(await (await asset.response).text()).toBe("project asset");
+    await asset.finished;
+    const offline = worker.request("https://example.test/hairdresser-customer-management/");
+    expect(await (await offline.response).text()).toBe("project shell");
+    await offline.finished;
   });
 });

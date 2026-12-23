@@ -1,8 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isWithinAppointmentWindow, parseAmountToCents, parseChargeCommand, parseVoiceCommand, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeMonthlyRecharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
+import { appointmentArrivalTiming, calculateDiscountedCents, calculateDueReminders, formatMoney, isLowMemberBalance, isWithinAppointmentWindow, parseAmountToCents, parseTextAssistantCommand, parseTextChargeCommand, shiftAppointmentDay, summarizeCustomerServiceCategories, summarizeMemberCharges, summarizeMonthlyRecharges, summarizeServiceCategories, summarizeServiceVisits } from "./logic";
 import type { Customer, MemberRecharge, ReminderServiceRecord } from "./types";
 
 describe("customer business calculations", () => {
+  it("flags balances at or below 25 percent of the configured card amount", () => {
+    expect(isLowMemberBalance(37500, 150000)).toBe(true);
+    expect(isLowMemberBalance(37501, 150000)).toBe(false);
+    expect(isLowMemberBalance(75000, 300000)).toBe(true);
+    expect(isLowMemberBalance(75001, 300000)).toBe(false);
+    expect(isLowMemberBalance(125000, 500000)).toBe(true);
+    expect(isLowMemberBalance(125001, 500000)).toBe(false);
+    expect(isLowMemberBalance(250000, 1000000)).toBe(true);
+    expect(isLowMemberBalance(250001, 1000000)).toBe(false);
+    expect(isLowMemberBalance(12500, 50000)).toBe(true);
+    expect(isLowMemberBalance(3086, 12345)).toBe(true);
+    expect(isLowMemberBalance(3087, 12345)).toBe(false);
+    expect(isLowMemberBalance(0, null)).toBe(false);
+    expect(isLowMemberBalance(1, undefined)).toBe(false);
+    expect(() => isLowMemberBalance(-1, 50000)).toThrow("无效");
+    expect(() => isLowMemberBalance(1, 0)).toThrow("无效");
+  });
+
   it("uses occurred service records and treats date-only follow-ups as due from the morning", () => {
     const now = new Date(2026, 2, 31, 8);
     const customer: Customer = {
@@ -159,13 +177,13 @@ describe("customer business calculations", () => {
   });
 
   it("parses a spoken new-member command without saving or charging", () => {
-    expect(parseVoiceCommand("帮我新增一个会员，小张，大小的小，弓长张的张，充值5000元，6折")).toMatchObject({
+    expect(parseTextAssistantCommand("帮我新增一个会员，小张，大小的小，弓长张的张，充值5000元，6折")).toMatchObject({
       type: "create_customer",
       fullName: "小张",
       discountPercent: 60,
       rechargeAmountCents: 500000
     });
-    expect(parseVoiceCommand("帮我新增会员，小王，6折")).toMatchObject({
+    expect(parseTextAssistantCommand("帮我新增会员，小王，6折")).toMatchObject({
       type: "create_customer",
       fullName: "小王",
       discountPercent: 60,
@@ -174,22 +192,22 @@ describe("customer business calculations", () => {
   });
 
   it("preserves decimal discounts and rejects ambiguous discount phrases", () => {
-    expect(parseVoiceCommand("新增会员小张，6.5折")).toMatchObject({ discountPercent: 65 });
-    expect(parseChargeCommand("林小满今天烫发1280元，6.5折")?.discountPercent).toBe(65);
-    expect(parseVoiceCommand("新增会员小张，6.55折")).toBeNull();
-    expect(parseChargeCommand("林小满今天烫发1280元，六点五折")).toBeNull();
-    expect(parseChargeCommand("林小满今天烫发1280元，六折或七折")).toBeNull();
+    expect(parseTextAssistantCommand("新增会员小张，6.5折")).toMatchObject({ discountPercent: 65 });
+    expect(parseTextChargeCommand("林小满今天烫发1280元，6.5折")?.discountPercent).toBe(65);
+    expect(parseTextAssistantCommand("新增会员小张，6.55折")).toBeNull();
+    expect(parseTextChargeCommand("林小满今天烫发1280元，六点五折")).toBeNull();
+    expect(parseTextChargeCommand("林小满今天烫发1280元，六折或七折")).toBeNull();
   });
 
   it("parses overdue-customer requests into day thresholds", () => {
-    expect(parseVoiceCommand("帮我看一下超过两个月没来的客人有哪些")).toMatchObject({
+    expect(parseTextAssistantCommand("帮我看一下超过两个月没来的客人有哪些")).toMatchObject({
       type: "overdue_customers",
       days: 60
     });
   });
 
   it("parses a supported voice charge into a confirmation preview", () => {
-    expect(parseChargeCommand("今天林小满过来烫发1280元，六折，会员卡扣款")).toMatchObject({
+    expect(parseTextChargeCommand("今天林小满过来烫发1280元，六折，会员卡扣款")).toMatchObject({
       customerName: "林小满",
       serviceName: "烫发",
       originalCents: 128000,
@@ -199,8 +217,8 @@ describe("customer business calculations", () => {
   });
 
   it("refuses ambiguous multi-item, special-price, and incomplete commands", () => {
-    expect(parseChargeCommand("今天林小满烫发1280元，另外护理198元，六折")).toBeNull();
-    expect(parseChargeCommand("林小满烫发1280元，六折，护理不打折")).toBeNull();
-    expect(parseChargeCommand("林小满烫发1280元")).toBeNull();
+    expect(parseTextChargeCommand("今天林小满烫发1280元，另外护理198元，六折")).toBeNull();
+    expect(parseTextChargeCommand("林小满烫发1280元，六折，护理不打折")).toBeNull();
+    expect(parseTextChargeCommand("林小满烫发1280元")).toBeNull();
   });
 });

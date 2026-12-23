@@ -242,17 +242,6 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .price-breakdown span { color: #828a81; font-size: 10px; }
 .price-breakdown strong { color: #394c3c; font-size: 11px; }
 .discount-update-block { display: grid; gap: 8px; padding: 10px; border: 1px solid #e8ede7; border-radius: 12px; background: #f7f9f6; }
-.voice-capture { display: grid; justify-items: center; gap: 12px; }
-.voice-capture > .muted { margin: 0; font-size: 11px; line-height: 1.65; text-align: center; }
-.push-to-talk { width: 156px; height: 156px; display: grid; align-content: center; justify-items: center; gap: 10px; border: 0; border-radius: 50%; background: #3e6247; color: white; box-shadow: 0 10px 24px rgba(45,76,53,.22); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.push-to-talk * { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.push-to-talk span { font-size: 34px; line-height: 1; }
-.push-to-talk strong { font-size: 12px; }
-.push-to-talk.recording { background: #a84235; animation: pulse-record 1s ease-in-out infinite alternate; }
-@keyframes pulse-record { to { box-shadow: 0 0 0 10px rgba(168,66,53,.12), 0 10px 24px rgba(45,76,53,.18); transform: scale(1.03); } }
-.speech-status { min-height: 32px; color: #737d73; font-size: 10px; text-align: center; }
-.speech-transcript { width: 100%; display: grid; gap: 6px; color: #6d756d; font-size: 10px; }
-.speech-transcript textarea { width: 100%; padding: 10px; border: 1px solid #e5e9e4; border-radius: 10px; background: white; font-size: 12px; line-height: 1.5; }
 .invite-filter { margin: 18px 0 12px; display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 10px; color: #727a72; font-size: 10px; }
 .invite-filter select { min-height: 40px; padding: 0 10px; border: 1px solid #e5e9e4; border-radius: 10px; background: white; color: var(--ink); font-size: 11px; }
 .invite-list { margin-top: 12px; }

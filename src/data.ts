@@ -213,6 +213,9 @@ export async function createCustomer(input: NewCustomer): Promise<Customer> {
   if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录后再保存。");
   const { data, error } = await supabase.from("customers").insert({ ...input, user_id: userData.user.id }).select("*").single();
   if (error) {
+    if (["42703", "PGRST204"].includes(error.code) && /member_card_type|member_card_amount_cents|haircut_count_(total|remaining)/.test(error.message)) {
+      throw new Error("请先执行 0011 会员卡类型数据库更新，再保存会员卡资料。");
+    }
     if (["42703", "PGRST204"].includes(error.code) && /follow_up_(date|note)/.test(error.message)) {
       throw new Error("请先执行 0008 数据库更新，再保存回访日期或备注。");
     }
@@ -241,6 +244,9 @@ export async function updateCustomer(customerId: string, input: NewCustomer, exp
   if (changesFollowUp && expectedUpdatedAt) query = query.eq("updated_at", expectedUpdatedAt);
   const { data, error } = await query.select("*").single();
   if (error) {
+    if (["42703", "PGRST204"].includes(error.code) && /member_card_type|member_card_amount_cents|haircut_count_(total|remaining)/.test(error.message)) {
+      throw new Error("请先执行 0011 会员卡类型数据库更新，再保存会员卡资料。");
+    }
     if (["42703", "PGRST204"].includes(error.code) && /follow_up_(date|note)/.test(error.message)) {
       throw new Error("请先执行 0008 数据库更新，再保存回访日期或备注。");
     }

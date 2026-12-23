@@ -1,4 +1,4 @@
-import type { Customer, MemberCharge, MemberRecharge, ReminderServiceRecord, ServiceRecord, VoiceCommand, VoicePreview } from "./types";
+import type { Customer, MemberCharge, MemberRecharge, ReminderServiceRecord, ServiceRecord, TextAssistantCommand, TextChargePreview } from "./types";
 
 export function shiftAppointmentDay(day: string, amount: -1 | 1): string {
   const date = new Date(`${day}T12:00:00`);
@@ -109,6 +109,16 @@ export function formatMoney(cents: number): string {
     currency: "CNY",
     minimumFractionDigits: 2
   }).format(cents / 100);
+}
+
+export function isLowMemberBalance(balanceCents: number, cardAmountCents: number | null | undefined): boolean {
+  if (!Number.isSafeInteger(balanceCents) || balanceCents < 0
+    || (cardAmountCents !== null && cardAmountCents !== undefined
+      && (!Number.isSafeInteger(cardAmountCents) || cardAmountCents <= 0))) {
+    throw new RangeError("余额提醒参数无效。");
+  }
+  if (cardAmountCents === null || cardAmountCents === undefined) return false;
+  return BigInt(balanceCents) * 100n <= BigInt(cardAmountCents) * 25n;
 }
 
 function monthsBefore(now: Date, months: number): Date {
@@ -297,7 +307,7 @@ function parseMemberDiscount(text: string): number | null {
   return parseDiscount(text);
 }
 
-export function parseVoiceCommand(text: string): VoiceCommand | null {
+export function parseTextAssistantCommand(text: string): TextAssistantCommand | null {
   if (/(?:新增|添加|新建).{0,8}(?:会员|顾客|客人)/.test(text)) {
     const customerWord = text.match(/(?:会员|顾客|客人)/);
     if (!customerWord || customerWord.index === undefined) return null;
@@ -334,7 +344,7 @@ export function parseVoiceCommand(text: string): VoiceCommand | null {
   return null;
 }
 
-export function parseChargeCommand(text: string): VoicePreview | null {
+export function parseTextChargeCommand(text: string): TextChargePreview | null {
   if (/另外|组合支付|不打折|特价|退款|充值/.test(text)) return null;
 
   const customer = text.match(/(?:今天|刚刚|刚才)?\s*([\u4e00-\u9fa5]{2,6}?)\s*(?:今天)?\s*(?:过来|来店|来|做了|烫了|染了|剪了|烫发|染发|剪发|护理|拉直)/);

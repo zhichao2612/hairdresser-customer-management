@@ -1,6 +1,14 @@
 const tableNames = ["customers", "ledger_transactions", "service_records", "appointments", "follow_up_tasks", "service_follow_up_history"] as const;
 type TableName = typeof tableNames[number];
 type Row = Record<string, unknown>;
+const memberCardTypes = new Set(["discount_1500", "discount_3000", "discount_5000", "discount_10000", "other", "original_price", "bonus_500", "haircut_count"]);
+const fixedMemberCardAmounts = new Map([
+  ["discount_1500", 150000n],
+  ["discount_3000", 300000n],
+  ["discount_5000", 500000n],
+  ["discount_10000", 1000000n],
+  ["bonus_500", 50000n]
+]);
 
 export interface TextBackup {
   version: 1;
@@ -22,6 +30,11 @@ function object(value: unknown): value is Row {
 function cents(value: unknown): bigint {
   if (typeof value !== "string" || !/^-?\d+$/.test(value)) throw new Error("备份中的金额格式无效。");
   return BigInt(value);
+}
+
+function cardCents(value: unknown): bigint {
+  if (typeof value === "number" && Number.isSafeInteger(value)) return BigInt(value);
+  return cents(value);
 }
 
 export function validateTextBackup(value: unknown, expectedUserId?: string): { backup: TextBackup; summary: BackupSummary } {
@@ -69,6 +82,34 @@ export function validateTextBackup(value: unknown, expectedUserId?: string): { b
   let inconsistentBalances = 0;
   for (const row of tables.customers) {
     if (cents(row.balance_cents) !== (deltas.get(row.id) ?? 0n)) inconsistentBalances++;
+    if (row.member_card_type !== undefined && row.member_card_type !== null) {
+      if (typeof row.member_card_type !== "string" || !memberCardTypes.has(row.member_card_type)) {
+        throw new Error("备份中的会员卡类型无效。");
+      }
+      const amount = row.member_card_amount_cents === null || row.member_card_amount_cents === undefined
+        ? null
+        : cardCents(row.member_card_amount_cents);
+      if (amount !== null && amount <= 0n) throw new Error("备份中的办卡金额无效。");
+      const fixedAmount = fixedMemberCardAmounts.get(row.member_card_type);
+      if (fixedAmount !== undefined && amount !== fixedAmount) {
+        throw new Error("备份中的固定会员卡金额无效。");
+      }
+      const total = row.haircut_count_total;
+      const remaining = row.haircut_count_remaining;
+      if (row.member_card_type === "haircut_count") {
+        if (amount === null || typeof total !== "number" || !Number.isInteger(total) || total <= 0
+          || typeof remaining !== "number" || !Number.isInteger(remaining) || remaining < 0 || remaining > total) {
+          throw new Error("备份中的剪发次卡资料无效。");
+        }
+      } else if (total !== null && total !== undefined || remaining !== null && remaining !== undefined) {
+        throw new Error("备份中的剪发次数与会员卡类型不匹配。");
+      }
+    } else if (row.member_card_type === null
+      && (row.member_card_amount_cents !== null && row.member_card_amount_cents !== undefined
+        || row.haircut_count_total !== null && row.haircut_count_total !== undefined
+        || row.haircut_count_remaining !== null && row.haircut_count_remaining !== undefined)) {
+      throw new Error("备份中的会员卡资料不完整。");
+    }
   }
   return {
     backup: { version: 1, user_id: userId, exported_at: value.exported_at, tables },

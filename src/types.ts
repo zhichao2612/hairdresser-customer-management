@@ -1,6 +1,10 @@
 export interface Customer {
   id: string;
   customer_type?: "member" | "non_member";
+  member_card_type?: MemberCardType | null;
+  member_card_amount_cents?: number | null;
+  haircut_count_total?: number | null;
+  haircut_count_remaining?: number | null;
   full_name: string;
   wechat_name: string | null;
   wechat_note: string | null;
@@ -19,6 +23,10 @@ export interface Customer {
 }
 
 export interface NewCustomer {
+  member_card_type?: MemberCardType;
+  member_card_amount_cents?: number | null;
+  haircut_count_total?: number | null;
+  haircut_count_remaining?: number | null;
   full_name: string;
   wechat_name: string | null;
   wechat_note: string | null;
@@ -30,6 +38,16 @@ export interface NewCustomer {
   follow_up_date?: string | null;
   follow_up_note?: string | null;
 }
+
+export type MemberCardType =
+  | "discount_1500"
+  | "discount_3000"
+  | "discount_5000"
+  | "discount_10000"
+  | "other"
+  | "original_price"
+  | "bonus_500"
+  | "haircut_count";
 
 export interface ServiceRecord {
   id: string;
@@ -141,7 +159,7 @@ export type NewGuestAppointment = Omit<NewAppointment, "customer_id">;
 export type LedgerKind = "recharge" | "charge";
 export type PaymentMethod = "member_balance" | "cash" | "wechat" | "other" | "manual";
 
-export interface VoicePreview {
+export interface TextChargePreview {
   kind: "charge";
   customerName: string;
   serviceName: string;
@@ -151,7 +169,7 @@ export interface VoicePreview {
   sourceText: string;
 }
 
-export type VoiceCommand =
+export type TextAssistantCommand =
   | {
     type: "create_customer";
     fullName: string;

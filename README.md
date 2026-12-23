@@ -1,10 +1,12 @@
-# 志超专属顾客经营管理系统
+# ONE HAIR顾客经营
 
 面向个人发型师的手机优先顾客管理 PWA。第一阶段目标是安全地维护顾客、服务、会员流水、回访和预约；真实顾客数据不进入 GitHub。PWA 使用自带 Service Worker 缓存应用文件，不调用第三方字体或 AI 服务。
 
 ## 当前状态
 
-项目正在开发中。当前代码提供可安装 PWA、顾客工作台、服务记录、按住说话入口、会员折扣/消费确认、待邀约和预约记录。**应用新数据库迁移并完成个人 Supabase 与 iPhone 验收之前，不要录入真实顾客资料，也不要把当前版本当作正式生产系统。** 尚未完成的功能见 [ROADMAP.md](ROADMAP.md)。
+项目正在开发中。当前代码提供可安装 PWA、顾客工作台、服务记录、文字助手、会员折扣/消费确认、待邀约和预约记录。**应用新数据库迁移并完成个人 Supabase 与 iPhone 验收之前，不要录入真实顾客资料，也不要把当前版本当作正式生产系统。** 尚未完成的功能见 [ROADMAP.md](ROADMAP.md)。
+
+会员卡字段迁移和上线前操作步骤见 [SUPABASE_MEMBER_CARDS_GUIDE.md](SUPABASE_MEMBER_CARDS_GUIDE.md)。
 
 ## 本地预览
 
@@ -25,8 +27,10 @@ npm run dev
 3. 依次执行 `0002_service_record_amounts.sql`、`0003_transaction_discount_updates.sql`、`0004_appointment_arrival_tracking.sql`，分别启用服务金额、消费时折扣原子更新和预约到店记录。
 4. 从项目设置取得 Project URL 和 anon/publishable key，写入 `.env.local` 的 `VITE_SUPABASE_URL` 与 `VITE_SUPABASE_ANON_KEY`。
 5. 文字备份功能另需在前述迁移及 0008 后执行 `0009_text_backup_export.sql`；空账号恢复代码需要后续执行 `0010_restore_text_backup.sql`。它们不清空数据；恢复仅支持空账号且尚未在真实云端验收，详细限制见 [BACKUP.md](BACKUP.md)。
-6. 在 Authentication → URL Configuration 的 Redirect URLs 中添加应用完整 HTTPS 地址（可使用 `https://你的当前预览域名/**`）。注册/重发验证邮件会显式回跳到当前应用地址；只添加自己控制且信任的域名。
-7. 重启应用并注册个人账号。不要把 `.env.local`、服务密钥或顾客资料提交到 GitHub。
+6. 按顺序执行 `0011_member_card_types.sql`，启用会员卡类型、办卡金额、剪发次数和 25% 余额提醒字段。
+7. 部署工作流需要 `VITE_SUPABASE_URL` 和 `VITE_SUPABASE_ANON_KEY`。在 GitHub 仓库 **Settings → Secrets and variables → Actions** 添加同名 Repository secrets；仅使用 Supabase publishable/anon key，绝不能放入 `service_role` 密钥。未配置时网站保持只读演示模式。
+8. 在 Supabase Authentication → URL Configuration 的 Redirect URLs 中添加 `https://zhichao2612.github.io/hairdresser-customer-management/`。注册/重发验证邮件会回跳到这个项目路径；只允许该确切受控网址。
+9. 重启本地应用并注册个人账号。不要把 `.env.local`、服务密钥或顾客资料提交到 GitHub。
 
 在 iPhone 上用 Safari 打开 HTTPS 应用网址，点“分享”→“添加到主屏幕”即可安装为 PWA；不需要 App Store。当前临时预览网址可能变化，不适合作为长期安装地址。
 

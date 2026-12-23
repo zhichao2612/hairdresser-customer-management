@@ -270,6 +270,7 @@ describe("monthly recharge reads", () => {
     await expect(loadMonthlyRecharges(now)).rejects.toThrow("无法核对");
     await expect(loadMonthlyRecharges(now)).rejects.toThrow("network failure");
   });
+
 });
 
 describe("appointment pagination", () => {

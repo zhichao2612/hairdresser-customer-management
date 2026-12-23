@@ -48,4 +48,20 @@ describe("encrypted text backup", () => {
     const mismatch = { ...data, tables: { ...data.tables, customers: [{ ...data.tables.customers[0], balance_cents: "0" }] } };
     expect(validateTextBackup(mismatch).summary.inconsistentBalances).toBe(1);
   });
+
+  it("validates optional member card and haircut count data", () => {
+    const data = fictionalBackup();
+    const customer = {
+      ...data.tables.customers[0],
+      member_card_type: "haircut_count",
+      member_card_amount_cents: 50000,
+      haircut_count_total: 10,
+      haircut_count_remaining: 8
+    };
+    expect(validateTextBackup({ ...data, tables: { ...data.tables, customers: [customer] } }).summary.counts.customers).toBe(1);
+    expect(() => validateTextBackup({
+      ...data,
+      tables: { ...data.tables, customers: [{ ...customer, haircut_count_remaining: 11 }] }
+    })).toThrow("剪发次卡资料无效");
+  });
 });

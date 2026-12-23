@@ -88,6 +88,43 @@ describe("member card opening date", () => {
   });
 });
 
+describe("creating members with a transferred balance", () => {
+  const input = {
+    full_name: "虚构顾客", wechat_name: null, wechat_note: null, phone: null, discount_percent: 80,
+    notes: null, preference: null, important_note: null, member_card_type: "discount_1500" as const,
+    member_card_amount_cents: 150000
+  };
+  beforeEach(() => {
+    mocks.rpc.mockReset();
+    mocks.put.mockReset().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { onLine: true });
+  });
+
+  it("creates the member and opening balance in one request, reusing the request id", async () => {
+    mocks.rpc.mockResolvedValue({ data: { id: "c1", user_id: "test-user", balance_cents: 12345 }, error: null });
+    const opening = { cents: 12345, requestId: "request" };
+    await expect(createCustomer(input, opening)).resolves.toMatchObject({ balance_cents: 12345 });
+    await createCustomer(input, opening);
+    expect(mocks.rpc).toHaveBeenCalledTimes(2);
+    expect(mocks.rpc).toHaveBeenCalledWith("create_member_with_opening_balance", {
+      p_customer: input, p_opening_balance_cents: 12345, p_request_id: "request"
+    });
+  });
+
+  it("reports missing migration and uncertain results without claiming success", async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: "PGRST202", message: "missing function" } })
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce({ data: { id: "c1", user_id: "test-user", balance_cents: 0 }, error: null })
+      .mockResolvedValueOnce({ data: { id: "c1", user_id: "other-user", balance_cents: 12345 }, error: null });
+    const opening = { cents: 12345, requestId: "request" };
+    await expect(createCustomer(input, opening)).rejects.toThrow("0013");
+    await expect(createCustomer(input, opening)).rejects.toThrow("保持资料不变重试");
+    await expect(createCustomer(input, opening)).rejects.toThrow("保存结果未确认");
+    await expect(createCustomer(input, opening)).rejects.toThrow("保存结果未确认");
+    await expect(createCustomer(input, { ...opening, cents: -1 })).rejects.toThrow("余额无效");
+  });
+});
+
 describe("text backup export", () => {
   beforeEach(() => {
     mocks.pending.clear();

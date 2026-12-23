@@ -266,9 +266,9 @@ function Workspace({ session }: { session: Session | null }) {
       )).map((customer) => customer.id));
   }, [customers]);
 
-  async function handleNewCustomer(input: NewCustomer) {
+  async function handleNewCustomer(input: NewCustomer, openingBalance?: { cents: number; requestId: string }) {
     try {
-      const customer = await createCustomer(input);
+      const customer = await createCustomer(input, openingBalance);
       setCustomers((current) => [customer, ...current]);
       setShowNewCustomer(false);
       setCustomerPrefill({});
@@ -2031,7 +2031,7 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
   prefill?: Partial<Pick<NewCustomer, "full_name" | "discount_percent">>;
   readOnly: boolean;
   onClose: () => void;
-  onSave: (input: NewCustomer) => Promise<void>;
+  onSave: (input: NewCustomer, openingBalance?: { cents: number; requestId: string }) => Promise<void>;
 }) {
   const [name, setName] = useState(initialCustomer?.full_name ?? prefill?.full_name ?? "");
   const [wechat, setWechat] = useState(initialCustomer?.wechat_name ?? "");
@@ -2049,6 +2049,10 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
     return cents ? (cents / 100).toFixed(2) : "";
   });
   const [cardOpenedDate, setCardOpenedDate] = useState(initialCustomer?.member_card_opened_date ?? "");
+  const [openingBalance, setOpeningBalance] = useState("");
+  const [balanceConfirmed, setBalanceConfirmed] = useState(false);
+  const [requestId] = useState(() => crypto.randomUUID());
+  const attemptedOpening = useRef<string | null>(null);
   const [haircutCountTotal, setHaircutCountTotal] = useState(
     initialCustomer?.haircut_count_total?.toString() ?? ""
   );
@@ -2089,6 +2093,9 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
         ? Number(haircutCountTotal) : null;
       const remainingHaircuts = isMember && memberCardType === "haircut_count" && haircutCountRemaining.trim()
         ? Number(haircutCountRemaining) : null;
+      const openingCents = !initialCustomer && openingBalance.trim() ? parseAmountToCents(openingBalance) : 0;
+      if (openingCents === null) throw new Error("请输入正确的转入余额，最多两位小数。");
+      if (openingCents > 0 && !balanceConfirmed) throw new Error("请确认填写的是老会员当前剩余余额。");
       if (isMember && (amountCents === null || amountCents <= 0)) throw new Error("请填写有效的办卡金额。");
       if (isMember && memberCardType === "haircut_count"
         && (totalHaircuts === null || remainingHaircuts === null
@@ -2096,7 +2103,7 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
           || totalHaircuts <= 0 || remainingHaircuts < 0 || remainingHaircuts > totalHaircuts)) {
         throw new Error("请填写有效的剪发总次数和剩余次数。");
       }
-      await onSave({
+      const customerInput: NewCustomer = {
         ...(isMember ? {
           member_card_type: memberCardType,
           member_card_amount_cents: amountCents,
@@ -2115,7 +2122,13 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
         important_note: importantNote.trim() || null,
         ...(followUpDate !== (initialCustomer?.follow_up_date ?? "") ? { follow_up_date: followUpDate || null } : {}),
         ...(followUpNote !== (initialCustomer?.follow_up_note ?? "") ? { follow_up_note: followUpNote.trim() || null } : {})
-      });
+      };
+      const attempt = JSON.stringify({ customerInput, openingCents });
+      if (attemptedOpening.current && attemptedOpening.current !== attempt) {
+        throw new Error("上次保存结果可能尚未确认，请先查看顾客列表核对，避免重复添加。");
+      }
+      if (openingCents > 0) attemptedOpening.current = attempt;
+      await onSave(customerInput, openingCents > 0 ? { cents: openingCents, requestId } : undefined);
     } catch (reason) {
       setFormError(reason instanceof Error ? reason.message : "保存顾客资料失败。");
     } finally {
@@ -2134,6 +2147,12 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
         {initialCustomer?.customer_type !== "non_member" && <>
           <label>办卡日期（选填）<input type="date" value={cardOpenedDate} onChange={(event) => setCardOpenedDate(event.target.value)} /></label>
           <p className="security-caption">老会员可填写原来的办卡日期；不确定时可留空，之后再补。</p>
+          {!initialCustomer && <>
+            <label>老会员当前余额（元）<input type="number" inputMode="decimal" min="0" step="0.01" value={openingBalance} onChange={(event) => { setOpeningBalance(event.target.value); setBalanceConfirmed(false); }} placeholder="没有余额可留空或填 0" /></label>
+            <p className="security-caption">从旧系统转入时填写现在剩余的余额，不是办卡金额；这笔钱不会算作今天的充值。</p>
+            {openingBalance.trim() !== "" && parseAmountToCents(openingBalance) !== null && (parseAmountToCents(openingBalance) ?? 0) > 0 &&
+              <label className="confirm-check"><input type="checkbox" checked={balanceConfirmed} onChange={(event) => setBalanceConfirmed(event.target.checked)} /> 我已核对，这是老会员当前剩余余额</label>}
+          </>}
           <label>会员卡类型<select value={memberCardType} onChange={(event) => {
             const type = memberCardTypeOptions.find((option) => option.value === event.target.value)?.value;
             if (type) changeMemberCardType(type);
@@ -2158,7 +2177,7 @@ function CustomerForm({ initialCustomer, prefill, readOnly, onClose, onSave }: {
         <label>回访备注<textarea value={followUpNote} onChange={(event) => setFollowUpNote(event.target.value)} rows={2} placeholder="选填，例如回访内容或顾客反馈" /></label>
         <p className="security-caption">资料中的回访日期和备注仅作记录，不会自动生成提醒或发送消息；服务记录中的回访计划另行管理。</p>
         <label>重要注意事项<textarea value={importantNote} onChange={(event) => setImportantNote(event.target.value)} rows={2} placeholder="选填" /></label>
-        <p className="security-caption">此处只修改顾客资料，不会更改会员余额或消费流水。</p>
+        <p className="security-caption">{initialCustomer ? "此处只修改顾客资料，不会更改会员余额或消费流水。" : "转入余额仅用于录入老会员；新充值请在保存后单独记账。"}</p>
         <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy || readOnly}>{busy ? "保存中…" : initialCustomer ? "保存修改" : "保存顾客"}</button></div>
       </form>
     </Modal>

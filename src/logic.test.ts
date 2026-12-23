@@ -148,6 +148,8 @@ describe("customer business calculations", () => {
     expect(parseAmountToCents("1280")).toBe(128000);
     expect(parseAmountToCents("12.3")).toBe(1230);
     expect(parseAmountToCents("12.34")).toBe(1234);
+    expect(parseAmountToCents("90071992547409.91")).toBe(9007199254740991);
+    expect(parseAmountToCents("90071992547409.92")).toBeNull();
     expect(parseAmountToCents("12.345")).toBeNull();
     expect(parseAmountToCents("-1")).toBeNull();
     expect(parseAmountToCents("")).toBeNull();

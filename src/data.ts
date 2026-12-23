@@ -207,12 +207,27 @@ export async function loadCustomers(): Promise<{ customers: Customer[]; offline:
   throw new Error("暂时无法连接服务器，且本机还没有缓存顾客资料。");
 }
 
-export async function createCustomer(input: NewCustomer): Promise<Customer> {
+export async function createCustomer(input: NewCustomer, openingBalance?: { cents: number; requestId: string }): Promise<Customer> {
   if (!supabase || !navigator.onLine) throw new Error("需要在线连接 Supabase 后才能保存顾客资料。");
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError || !userData.user) throw new Error("登录状态已失效，请重新登录后再保存。");
-  const { data, error } = await supabase.from("customers").insert({ ...input, user_id: userData.user.id }).select("*").single();
+  if (openingBalance && (!Number.isSafeInteger(openingBalance.cents) || openingBalance.cents <= 0 || !openingBalance.requestId)) {
+    throw new Error("转入余额无效，请重新核对。");
+  }
+  const { data, error } = openingBalance
+    ? await supabase.rpc("create_member_with_opening_balance", {
+      p_customer: input, p_opening_balance_cents: openingBalance.cents, p_request_id: openingBalance.requestId
+    }).then((result) => result, () => {
+      throw new Error("保存结果未确认，请保持资料不变重试；关闭表单后请先查看顾客列表核对，避免重复添加。");
+    })
+    : await supabase.from("customers").insert({ ...input, user_id: userData.user.id }).select("*").single();
   if (error) {
+    if (openingBalance && ["PGRST202", "42883"].includes(error.code)) {
+      throw new Error("请先执行 0013 数据库更新，再保存转入余额。");
+    }
+    if (openingBalance && error.message.includes("Request was already used")) {
+      throw new Error("本次录入的资料已改变或请求已使用，请先查看顾客列表核对，避免重复添加。");
+    }
     if (["42703", "PGRST204"].includes(error.code) && /member_card_opened_date/.test(error.message)) {
       throw new Error("请先执行 0012 数据库更新，再保存办卡日期。");
     }
@@ -222,14 +237,22 @@ export async function createCustomer(input: NewCustomer): Promise<Customer> {
     if (["42703", "PGRST204"].includes(error.code) && /follow_up_(date|note)/.test(error.message)) {
       throw new Error("请先执行 0008 数据库更新，再保存回访日期或备注。");
     }
+    if (openingBalance) throw new Error(`保存结果未确认，请保持资料不变重试；关闭表单后请先查看顾客列表核对。${error.message}`);
     throw new Error(error.message);
   }
   const customer = data as Customer;
-  await customerCache.customers.put({
-    ...customer,
-    user_id: userData.user.id,
-    cache_key: `${userData.user.id}:${customer.id}`
-  });
+  if (!customer || (openingBalance && (!customer.id || data.user_id !== userData.user.id || customer.balance_cents !== openingBalance.cents))) {
+    throw new Error("保存结果未确认，请先查看顾客列表核对，避免重复添加。");
+  }
+  try {
+    await customerCache.customers.put({
+      ...customer,
+      user_id: userData.user.id,
+      cache_key: `${userData.user.id}:${customer.id}`
+    });
+  } catch {
+    throw new Error("服务器已保存顾客资料，但本机缓存更新失败；请查看顾客列表核对，避免重复添加。");
+  }
   return customer;
 }
 

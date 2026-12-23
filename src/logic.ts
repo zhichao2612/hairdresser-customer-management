@@ -254,8 +254,9 @@ export function summarizeCustomerServiceCategories(records: (CategoryServiceReco
 export function parseAmountToCents(value: string): number | null {
   const normalized = value.trim();
   if (!/^(?:\d+)(?:\.\d{1,2})?$/.test(normalized)) return null;
-  const cents = Math.round(Number(normalized) * 100);
-  return Number.isSafeInteger(cents) ? cents : null;
+  const [whole, fraction = ""] = normalized.split(".");
+  const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0"));
+  return cents <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(cents) : null;
 }
 
 export function isWithinAppointmentWindow(startMinutes: number, durationMinutes: number): boolean {
